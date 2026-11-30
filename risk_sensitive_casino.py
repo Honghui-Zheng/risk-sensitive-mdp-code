@@ -570,6 +570,168 @@ def _():
 @app.cell(hide_code=True)
 def _():
     mo.md(r"""
+    ### 1.5 What the risk attitude buys
+
+    A certainty equivalent is one number. To see what a policy does to the whole distribution, push the law $\mu_k$ of the accumulated cost forward on the same lattice. Starting from $\mu_0 = \delta_0$,
+
+    $$
+    \mu_{k+1}(y + K - a) \mathrel{+}= p\,\mu_k(y), \qquad
+    \mu_{k+1}(y + K + a) \mathrel{+}= (1 - p)\,\mu_k(y), \qquad a = f^*_{N-k}(y),
+    $$
+
+    and $\mu_N$ is the exact law of $C^N$. Doing this for every $\gamma$ of a family traces a curve in the plane (spread of $C^N$, mean of $C^N$).
+    """)
+
+
+@app.function
+def cost_distribution(policy, p):
+    """Exact law of C^N under a Markov policy on the extended state space.
+
+    Returns pmf[j] = P(C^N = j / UNIT chips).
+    """
+    N = len(policy)
+    fee = FEE * UNIT
+    law = np.zeros(N * (fee + MAX_STAKE * UNIT) + 1)
+    law[0] = 1.0
+    for k in range(N):
+        stake = policy[N - k - 1].astype(int)  # N - k games to go
+        j = np.arange(len(stake))
+        mass = law[: len(stake)]
+        law = np.bincount(j + fee - stake, weights=p * mass, minlength=len(law)) + np.bincount(
+            j + fee + stake, weights=(1 - p) * mass, minlength=len(law)
+        )
+    return law
+
+
+@app.function
+def law_summary(pmf):
+    """Mean, standard deviation and 99% quantile, in chips, of a law on the cost lattice."""
+    y = np.arange(len(pmf)) / UNIT
+    mean = float(pmf @ y)
+    std = float(np.sqrt(pmf @ (y - mean) ** 2))
+    return {"mean": mean, "std": std, "q99": float(np.searchsorted(np.cumsum(pmf), 0.99) / UNIT)}
+
+
+@app.function
+def risk_frontier(family, gammas, p, N):
+    """Solve the N-game problem for every gamma and summarize the optimal law of C^N.
+
+    Neighbouring gammas that lead to the same law are merged into one point.
+    """
+    points = []
+    for gamma in gammas:
+        stats = law_summary(cost_distribution(solve(family, gamma, p, N)[1], p))
+        same = points and all(abs(points[-1][key] - stats[key]) < 1e-9 for key in ("mean", "std"))
+        if same:
+            points[-1]["gamma_hi"] = float(gamma)
+        else:
+            points.append({**stats, "gamma_lo": float(gamma), "gamma_hi": float(gamma)})
+    return points
+
+
+@app.cell
+def _(N, family, gamma, p_win, policy, policy_neutral):
+    pmf = cost_distribution(policy, p_win)
+    pmf_neutral = cost_distribution(policy_neutral, p_win)
+
+    if family == "exponential":
+        sweep_gammas = np.round(np.arange(-0.10, 0.501, 0.02), 2)
+    else:
+        sweep_gammas = np.array([0.5, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50.0])
+    sweep_gammas = np.union1d(sweep_gammas, [gamma])  # your own gamma is always one of the points
+    frontier = risk_frontier(family, sweep_gammas, p_win, N)
+    return frontier, pmf, pmf_neutral
+
+
+@app.cell(hide_code=True, expand_output=True)
+def _(
+    N,
+    U,
+    U_inv,
+    family,
+    family_radio,
+    frontier,
+    gamma,
+    gamma_slider,
+    p_slider,
+    p_win,
+    pmf,
+    pmf_neutral,
+):
+    _neutral = 0 if family == "exponential" else 1
+    _points = []
+    for _i, _p in enumerate(frontier):
+        _g0, _g1 = _p["gamma_lo"], _p["gamma_hi"]
+        _label = f"γ = {_g0:g}" if _g0 == _g1 else f"γ = {_g0:g} to {_g1:g}"
+        _is_neutral = _g0 <= _neutral <= _g1
+        if _g0 <= gamma <= _g1:
+            _kind, _caption = "selected", _label + (": same law as risk neutral" if _is_neutral else "")
+        elif _is_neutral:
+            _kind, _caption = "risk neutral", "risk neutral"
+        else:
+            _kind, _caption = "other attitudes", ""
+        _points.append({**_p, "order": _i + 1, "kind": _kind, "label": _label, "caption": _caption})
+
+    _y = np.arange(len(pmf)) / UNIT
+    _own, _ref = law_summary(pmf), law_summary(pmf_neutral)
+    _own["ce"], _ref["ce"] = float(U_inv(pmf @ U(_y))), float(U_inv(pmf_neutral @ U(_y)))
+    _tiles = mo.vstack(
+        [
+            mo.stat(
+                value=f"{_own[_key]:{_fmt}}",
+                label=_name,
+                caption=f"risk-neutral policy: {_ref[_key]:{_fmt}}",
+                bordered=True,
+            )
+            for _name, _key, _fmt in [
+                ("Mean total cost", "mean", ".1f"),
+                ("Standard deviation", "std", ".1f"),
+                ("99% quantile", "q99", ".1f"),
+                ("Certainty equivalent under U", "ce", ".1f"),
+            ]
+        ],
+        gap=0.5,
+    )
+    _attitude = (
+        "risk neutral" if gamma == _neutral else "risk averse" if gamma > _neutral else "risk seeking"
+    )
+    _name = f"{family} utility, $\\gamma = {gamma:g}$"
+    fig_frontier = frontier_chart(_points, width=470, height=300)
+    fig_laws = distribution_chart(
+        [("Your gambler", pmf, GOLD), ("Risk-neutral gambler", pmf_neutral, INK)], width=880
+    )
+    mo.vstack(
+        [
+            mo.hstack([family_radio, gamma_slider, p_slider], justify="start", gap=2),
+            mo.md(
+                f"$N = {N}$ games with $p = {p_win:g}$. Your gambler is **{_attitude}** ({_name})."
+            ),
+            mo.hstack(
+                [fig_frontier, _tiles],
+                widths=[2.2, 1],
+                align="center",
+                gap=2,
+            ),
+            fig_laws,
+        ],
+        gap=1,
+    )
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    **What to look for.**
+
+    - The risk-neutral gambler has the lowest mean. A different attitude matters only if it changes the policy; parameters that lead to the same policy share one point. When the policy does change on a favorable game, a risk-averse gambler pays a higher mean for a smaller spread.
+    - In the histograms the risk-neutral gambler stakes the cap in every favorable game, so the total cost is spread widely. The risk-averse gambler stakes less and the law contracts around a slightly higher mean.
+    - With $p < \tfrac12$ the risk-neutral gambler does not play at all and the total cost is the constant $NK$. With $p = \tfrac12$ every policy has the same mean $NK$, and the attitude only changes the spread.
+    """)
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
     ## Appendix: chart helpers
 
     The cells below only draw. They are collapsed by default and contain no mathematics.
@@ -767,6 +929,153 @@ def stake_map(policy, title, subtitle, width=380, height=300):
         )
         .properties(width=width, height=height, title=alt.Title(title, subtitle=subtitle))
     )
+
+
+@app.function(hide_code=True)
+def frontier_chart(points, width=300, height=240):
+    """Mean against spread of the total cost, one point per distinct optimal law."""
+    kinds = ["other attitudes", "risk neutral", "selected"]
+
+    def padded(key, floor=None):
+        values = [point[key] for point in points]
+        pad = max(0.15 * (max(values) - min(values)), 1.0)
+        low = min(values) - pad
+        return [low if floor is None else max(low, floor), max(values) + pad]
+
+    x_domain = padded("std", floor=0.0)
+    middle = (x_domain[0] + x_domain[1]) / 2
+    # Labels go on the side of the point that has room: to the left in the right half of the plot.
+    records = [{**point, "side": "left" if point["std"] > middle else "right"} for point in points]
+    base = alt.Chart(alt.InlineData(values=records)).encode(
+        x=alt.X(
+            "std:Q", title="standard deviation of total cost", scale=alt.Scale(domain=x_domain, nice=False)
+        ),
+        y=alt.Y("mean:Q", title="mean total cost", scale=alt.Scale(domain=padded("mean"), nice=False)),
+    )
+    path = base.mark_line(color=RULE, strokeWidth=2).encode(order="order:Q")
+    dots = base.mark_point(filled=True, opacity=1, stroke="white", strokeWidth=1.5).encode(
+        color=alt.Color("kind:N", scale=alt.Scale(domain=kinds, range=[ACCENT, INK, GOLD]), legend=None),
+        size=alt.Size("kind:N", scale=alt.Scale(domain=kinds, range=[90, 190, 300]), legend=None),
+        order=alt.Order("kind:N", sort="ascending"),
+        tooltip=[
+            alt.Tooltip("label:N", title="risk parameter"),
+            alt.Tooltip("mean:Q", title="mean", format=".2f"),
+            alt.Tooltip("std:Q", title="std. dev.", format=".2f"),
+            alt.Tooltip("q99:Q", title="99% quantile"),
+        ],
+    )
+    # Selected label above the point, risk-neutral label below it, so they never collide.
+    labels = [
+        base.transform_filter(f"datum.kind == '{kind}' && datum.side == '{side}'")
+        .mark_text(align=align, dx=dx, dy=dy, fontSize=14, color=INK)
+        .encode(text="caption:N")
+        for kind, dy in [("selected", -13), ("risk neutral", 18)]
+        for side, align, dx in [("right", "left", 13), ("left", "right", -13)]
+    ]
+    return alt.layer(path, dots, *labels).properties(
+        width=width,
+        height=height,
+        title=alt.Title(
+            "Mean against spread of the total cost",
+            subtitle="One point per distinct optimal law. Gold: yours. Black: risk neutral",
+        ),
+    )
+
+
+@app.function(hide_code=True)
+def distribution_chart(laws, width=880, height=125):
+    """Stacked histograms of the total cost on a shared axis, with mean and 99% quantile marked.
+
+    laws is a list of (name, pmf, color). A law concentrated on one value is drawn as a thin
+    bar at that value instead of filling a whole bin.
+    """
+    lows = [int(np.searchsorted(np.cumsum(pmf), 0.0005)) for _, pmf, _ in laws]
+    highs = [int(np.searchsorted(np.cumsum(pmf), 0.9995)) for _, pmf, _ in laws]
+    span = (max(highs) - min(lows)) / UNIT
+    bin_width = 20 if span > 150 else 10 if span > 60 else 5  # chips
+    step = bin_width * UNIT  # lattice points per bin
+    # Bins are centred on multiples of the bin width, so a point mass sits in the middle of its bar.
+    first = max(step * (min(lows) // step - 2) - step // 2, 0)
+    last = step * (max(highs) // step + 3) + step // 2
+    edges = np.arange(first, last, step)
+    x_scale = alt.Scale(domain=[first / UNIT, last / UNIT], nice=False)
+
+    bars = []
+    for _, pmf, _ in laws:
+        atom = int(pmf.argmax())
+        if pmf[atom] > 0.9999:  # a deterministic cost
+            bars.append([{"lo": atom / UNIT - 0.6, "hi": atom / UNIT + 0.6, "p": 1.0, "zero": 0}])
+        else:
+            padded = np.pad(pmf, (0, max(last - len(pmf), 0)))[:last]
+            bars.append(
+                [
+                    {"lo": float(lo / UNIT), "hi": float((lo + step) / UNIT), "p": float(q), "zero": 0}
+                    for lo, q in zip(edges, np.add.reduceat(padded, edges))
+                ]
+            )
+    p_max = 1.3 * max(bar["p"] for law_bars in bars for bar in law_bars)
+    y_scale = alt.Scale(domain=[0, p_max], nice=False)
+
+    rows = []
+    for index, ((name, pmf, color), law_bars) in enumerate(zip(laws, bars)):
+        stats = law_summary(pmf)
+        deterministic = len(law_bars) == 1
+        last_row = index == len(laws) - 1
+        rects = (
+            alt.Chart(alt.InlineData(values=law_bars))
+            .mark_rect(color=color, stroke="white", strokeWidth=1.5)
+            .encode(
+                x=alt.X(
+                    "lo:Q",
+                    scale=x_scale,
+                    title=f"total cost over the horizon (bins of {bin_width} chips)" if last_row else None,
+                    axis=alt.Axis(grid=False, labels=last_row),
+                ),
+                x2="hi:Q",
+                y=alt.Y(
+                    "p:Q",
+                    scale=y_scale,
+                    title="probability",
+                    axis=alt.Axis(format="%", tickCount=3),
+                ),
+                y2="zero:Q",
+                tooltip=[
+                    alt.Tooltip("lo:Q", title="cost from"),
+                    alt.Tooltip("hi:Q", title="to"),
+                    alt.Tooltip("p:Q", title="probability", format=".2%"),
+                ],
+            )
+        )
+        if deterministic:
+            notes = [{"x": stats["mean"], "text": f"always {stats['mean']:g}", "dash": True, "top": p_max}]
+        else:
+            notes = [
+                {"x": stats["mean"], "text": f"mean {stats['mean']:.1f}", "dash": False, "top": p_max},
+                {"x": stats["q99"], "text": f"99% quantile {stats['q99']:.1f}", "dash": True, "top": p_max},
+            ]
+        marks = alt.Chart(alt.InlineData(values=notes))
+        rules = marks.mark_rule(color=INK, strokeWidth=1.5, opacity=0 if deterministic else 1).encode(
+            x=alt.X("x:Q", scale=x_scale),
+            strokeDash=alt.StrokeDash(
+                "dash:N", scale=alt.Scale(domain=[False, True], range=[[1, 0], [4, 3]]), legend=None
+            ),
+        )
+        # The mean is labelled to the left of its rule and the quantile to the right, so the
+        # two labels cannot collide when the law is narrow.
+        texts = alt.layer(
+            *[
+                marks.transform_filter(condition)
+                .mark_text(align=align, dx=dx, baseline="top", fontSize=14, color=INK)
+                .encode(x=alt.X("x:Q", scale=x_scale), y=alt.Y("top:Q", scale=y_scale), text="text:N")
+                for condition, align, dx in [("!datum.dash", "right", -6), ("datum.dash", "left", 6)]
+            ]
+        )
+        rows.append(
+            (rects + rules + texts).properties(
+                width=width, height=height, title=alt.Title(name, fontSize=15, color=INK, offset=6)
+            )
+        )
+    return alt.vconcat(*rows, spacing=14)
 
 
 if __name__ == "__main__":
