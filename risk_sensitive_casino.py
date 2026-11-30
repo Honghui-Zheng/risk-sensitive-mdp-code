@@ -375,6 +375,17 @@ def _():
 
 
 @app.cell(hide_code=True)
+def _(family_radio, gamma_exp_slider, gamma_power_slider):
+    # The slider that belongs to the chosen family. marimo does not redraw a slider that takes
+    # the place of another slider in an output, so the two are given different containers: one
+    # is shown as it is, the other inside markdown. The page then builds a fresh control.
+    gamma_control = (
+        gamma_power_slider if family_radio.value == "power" else mo.md(f"{gamma_exp_slider}")
+    )
+    return (gamma_control,)
+
+
+@app.cell(hide_code=True)
 def _(horizon_slider):
     stage_slider = mo.ui.slider(
         1,
@@ -436,15 +447,14 @@ def _(N, curve_specs):
     return (stake_curves,)
 
 
-@app.cell(hide_code=True, expand_output=True)
+@app.cell(hide_code=True)
 def _(
     N,
     curve_specs,
     family,
     family_radio,
     gamma,
-    gamma_exp_slider,
-    gamma_power_slider,
+    gamma_control,
     horizon_slider,
     stake_curves,
 ):
@@ -497,7 +507,7 @@ def _(
     mo.vstack(
         [
             mo.hstack(
-                [family_radio, gamma_power_slider if family == "power" else gamma_exp_slider, horizon_slider],
+                [family_radio, gamma_control, horizon_slider],
                 justify="start",
                 gap=2,
             ),
@@ -536,8 +546,7 @@ def _(
     family,
     family_radio,
     gamma,
-    gamma_exp_slider,
-    gamma_power_slider,
+    gamma_control,
     p_slider,
     p_win,
     policy,
@@ -579,7 +588,7 @@ def _(
     mo.vstack(
         [
             mo.hstack(
-                [family_radio, gamma_power_slider if family == "power" else gamma_exp_slider],
+                [family_radio, gamma_control],
                 justify="start",
                 gap=2,
             ),
@@ -686,8 +695,7 @@ def _(
     family_radio,
     frontier,
     gamma,
-    gamma_exp_slider,
-    gamma_power_slider,
+    gamma_control,
     p_slider,
     p_win,
     pmf,
@@ -738,7 +746,7 @@ def _(
     mo.vstack(
         [
             mo.hstack(
-                [family_radio, gamma_power_slider if family == "power" else gamma_exp_slider, p_slider],
+                [family_radio, gamma_control, p_slider],
                 justify="start",
                 gap=2,
             ),
