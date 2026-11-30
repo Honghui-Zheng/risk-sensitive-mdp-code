@@ -950,6 +950,211 @@ def _():
 @app.cell(hide_code=True)
 def _():
     mo.md(r"""
+    ## 3. Average cost: power utility collapses to the risk-neutral problem
+
+    ### 3.1 The criterion and stationary policies
+
+    For the long-run criterion the paper considers
+
+    $$
+    J_\sigma = \limsup_{n\to\infty} \frac1n\, U^{-1}\Bigl(\mathbb{E}^\sigma\bigl[U(C^n)\bigr]\Bigr),
+    \qquad J = \inf_\sigma J_\sigma .
+    $$
+
+    A stationary policy of the casino is a constant stake $a$. The games are then independent and identically distributed, so by the law of large numbers
+
+    $$
+    \frac{C^n}{n} \longrightarrow g_a = K - a\,(2p - 1) \quad\text{almost surely.}
+    $$
+
+    The risk-neutral optimum is immediate: stake the cap $\bar{a}$ if $p > \tfrac12$, nothing if $p < \tfrac12$.
+    """)
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ### 3.2 Theorem 6: for a fixed stationary policy, every power utility has the same limit
+
+    The power utility is positively homogeneous, so the factor $1/n$ moves inside: $J_\sigma = \limsup_n U^{-1}\bigl(\mathbb{E}^\sigma[U(C^n/n)]\bigr)$, the $L^\gamma$ mean of the average cost $C^n/n$ (a norm for $\gamma \ge 1$).
+
+    **Theorem 6.** Let $\pi$ be a stationary policy whose chain is positive Harris recurrent. Then $C^n/n \to g_\pi$ almost surely, so by dominated convergence $J_\pi = g_\pi$ **for every** $\gamma > 0$: the long-run certainty equivalent of a *fixed* policy is its risk-neutral average cost.
+
+    To watch this happen, use that under a constant stake $a$ the total cost is $C^n = nK - a\,(2B_n - n)$, where $B_n \sim \mathrm{Bin}(n, p)$ counts the wins. The law of $C^n$ is therefore explicit, and $\tfrac1n \bigl(\mathbb{E}[(C^n)^\gamma]\bigr)^{1/\gamma}$ is a finite sum. The logarithmic utility fits in as $\gamma = 0$, with the geometric mean $\tfrac1n \exp(\mathbb{E}[\log C^n])$.
+    """)
+
+
+@app.function
+def binomial_pmfs(p, n_max):
+    """pmfs[n][b] = P(B_n = b) for n = 0, ..., n_max, by convolving one game at a time."""
+    pmfs = [np.array([1.0])]
+    for _ in range(n_max):
+        pmfs.append(np.convolve(pmfs[-1], [1 - p, p]))
+    return pmfs
+
+
+@app.function
+def power_ce(wins_pmf, stakes, gamma):
+    """(1/n) U^{-1}(E[U(C^n)]) for each constant stake, given the law of the number of wins.
+
+    gamma > 0 is a power utility; gamma = 0 stands for the logarithm.
+    """
+    n = len(wins_pmf) - 1
+    wins = np.arange(n + 1)
+    cost = n * FEE - np.multiply.outer(np.asarray(stakes, dtype=float), 2 * wins - n)  # C^n
+    if gamma == 0:  # geometric mean
+        return np.exp(np.log(cost) @ wins_pmf) / n
+    return (cost**gamma @ wins_pmf) ** (1.0 / gamma) / n
+
+
+@app.cell(hide_code=True)
+def _():
+    p_avg_slider = mo.ui.slider(
+        0.50, 0.90, step=0.05, value=0.6, label="Success probability $p$", show_value=True
+    )
+    stake_slider = mo.ui.slider(
+        0, MAX_STAKE, step=0.5, value=MAX_STAKE, label="Constant stake $a$", show_value=True
+    )
+    n_avg_slider = mo.ui.slider(
+        steps=[1, 2, 3, 5, 10, 20, 30, 50, 100, 200, 300],
+        value=5,
+        label="Horizon $n$",
+        show_value=True,
+    )
+    return n_avg_slider, p_avg_slider, stake_slider
+
+
+@app.cell
+def _(p_avg_slider):
+    p_avg = round(p_avg_slider.value, 2)
+    n_max = 300
+    power_gammas = [1, 2, 4, 8]
+
+    g_stake = FEE - STAKES * (2 * p_avg - 1)  # the limit g_a of every constant stake
+    wins_pmfs = binomial_pmfs(p_avg, n_max)  # law of the number of wins after n games
+    return g_stake, n_max, p_avg, power_gammas, wins_pmfs
+
+
+@app.cell(hide_code=True, expand_output=True)
+def _(n_max, p_avg, p_avg_slider, power_gammas, stake_slider, wins_pmfs):
+    _a = stake_slider.value
+    _path = lambda _g: [power_ce(wins_pmfs[_n], [_a], _g)[0] for _n in range(1, n_max + 1)]
+    _series = [(f"γ = {_g}", _path(_g), SERIES[_i]) for _i, _g in enumerate(power_gammas)]
+    _series.append(("log", _path(0), MUTED))
+    _limit = FEE - _a * (2 * p_avg - 1)
+    fig_convergence = convergence_chart(
+        _series,
+        limit=_limit,
+        limit_label=f"average cost g = K - a(2p - 1) = {_limit:.2f}",
+        title="Theorem 6: power and log utilities converge to the mean cost",
+        subtitle=f"Constant stake {_a:g}, p = {p_avg:g}. Shaded band: the limit g",
+        width=820,
+    )
+    mo.vstack(
+        [
+            mo.hstack([p_avg_slider, stake_slider], justify="start", gap=2),
+            fig_convergence,
+        ],
+        gap=1,
+    )
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ### 3.3 Theorem 7: the risk-neutral optimal policy is optimal
+
+    **Theorem 7.** Let $\gamma \ge 1$ and suppose the MDP is positive Harris recurrent, that is, the state process is positive Harris recurrent under every stationary policy. Then a stationary policy $f^*$ that is optimal for the risk-neutral average cost is optimal for $J$. By Theorem 6, $J_{f^*} = g^*$; the rest is one line of Jensen for the convex $U$: for any policy $\sigma$,
+
+    $$
+    J_{f^*} = g^* \;\le\; \limsup_{n} \mathbb{E}^\sigma\Bigl[\frac{C^n}{n}\Bigr] \;\le\; \limsup_{n} U^{-1}\Bigl(\mathbb{E}^\sigma\Bigl[U\Bigl(\frac{C^n}{n}\Bigr)\Bigr]\Bigr) = J_\sigma .
+    $$
+
+    For the casino, whose outcome chain is recurrent under every policy, this says: in the long run every power-utility gambler with $\gamma \ge 1$ should stake the cap on a favorable game, however risk averse. Jensen points the other way for concave $U$, which is why the theorem does not cover $\gamma < 1$ or the logarithm.
+
+    ### 3.4 Contrast: the exponential utility
+
+    For the exponential utility and independent games the certainty equivalent is additive, so the per-game value does not depend on $n$ at all:
+
+    $$
+    \frac{1}{\gamma n} \log \mathbb{E}\bigl[e^{\gamma C^n}\bigr] = K + \frac1\gamma \log\bigl( p\, e^{-\gamma a} + (1 - p)\, e^{\gamma a} \bigr) .
+    $$
+
+    This is the classical risk-sensitive average cost of Howard and Matheson. It depends on $\gamma$, and for $\gamma > 0$ it is minimized by the stake of Figure 3, $a^* = \tfrac{1}{2\gamma}\log\tfrac{p}{1-p}$ cut off at $\bar{a}$, which lies below the cap unless $\gamma$ is small or $p$ is large.
+    """)
+
+
+@app.function
+def exponential_ce(p, stake, gamma):
+    """Certainty equivalent per game of a constant stake under the exponential utility (any n)."""
+    return FEE + np.log(p * np.exp(-gamma * stake) + (1 - p) * np.exp(gamma * stake)) / gamma
+
+
+@app.cell(hide_code=True, expand_output=True)
+def _(g_stake, n_avg_slider, p_avg, p_avg_slider, power_gammas, wins_pmfs):
+    _n = n_avg_slider.value
+    _exp_gammas = [0.02, 0.05, 0.1, 0.3]
+    _exp_curves = [
+        (f"γ = {_g}", exponential_ce(p_avg, STAKES, _g), SERIES[_i]) for _i, _g in enumerate(_exp_gammas)
+    ]
+    _power_curves = [
+        (f"γ = {_g}", power_ce(wins_pmfs[_n], STAKES, _g), SERIES[_i]) for _i, _g in enumerate(power_gammas)
+    ]
+    # One vertical range for both panels, wide enough for every curve.
+    _values = np.concatenate([_c for _, _c, _ in _power_curves + _exp_curves] + [g_stake])
+    _y_domain = [float(_values.min()) - 0.4, float(_values.max()) + 0.4]
+    fig_average_power = stake_curve_chart(
+        STAKES,
+        _power_curves,
+        [("limit for every γ", g_stake, MUTED)],
+        y_domain=_y_domain,
+        title=f"Power utility, horizon n = {_n}",
+        subtitle="Shaded band: the limit K - a(2p - 1). Rings: best stake",
+    )
+    fig_average_exponential = stake_curve_chart(
+        STAKES,
+        _exp_curves,
+        [],
+        y_domain=_y_domain,
+        title="Exponential utility, every horizon n",
+        subtitle="The curves do not move. Rings: best stake",
+    )
+    _best = int(MAX_STAKE if p_avg > 0.5 else 0)
+    mo.vstack(
+        [
+            mo.hstack([p_avg_slider, n_avg_slider], justify="start", gap=2),
+            mo.hstack(
+                [fig_average_power, fig_average_exponential], justify="space-between", align="start"
+            ),
+            mo.md(
+                f"With $p = {p_avg:g}$ the risk-neutral optimum is the stake ${_best}$ "
+                f"with $g^* = {g_stake.min():.2f}$."
+            ),
+        ],
+        gap=1,
+    )
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    **What to look for.**
+
+    - Take a favorable game and drag $n$ up. On the left the four curves fall onto the shaded band, the line $K - a(2p-1)$, and all four rings move to the cap. For short horizons a risk-averse gambler stakes little (Part 1); in the long run the attitude does not matter: this is Theorem 7. On a fair or unfavorable game the risk-neutral optimum is to stake nothing, and the rings stay at zero.
+    - On the right nothing moves, and the best stake stays where the Figure 3 formula puts it, at the cap only if $\gamma$ is small enough. The exponential utility keeps its risk sensitivity under averaging, because it compounds multiplicatively; the power utility only sees the law of large numbers.
+    - The plot compares constant stakes only. Theorem 7 is stronger: the cap is optimal among *all* history-dependent policies.
+    - The same collapse appears along the vanishing discount route (Theorem 8): $(1-\beta)\,U^{-1}\bigl(\mathbb{E}[U(C^\infty_\beta)]\bigr) \to g$ as $\beta \uparrow 1$, which fails in the classical exponential setting.
+
+    ## References
+
+    - N. Bäuerle and U. Rieder (2014). More risk-sensitive Markov decision processes. *Mathematics of Operations Research* 39(1), 105-120.
+    - R. A. Howard and J. E. Matheson (1972). Risk-sensitive Markov decision processes. *Management Science* 18(7), 356-369.
+    """)
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
     ## Appendix: chart helpers
 
     The cells below only draw. They are collapsed by default and contain no mathematics.
@@ -1377,6 +1582,118 @@ def sandwich_chart(sandwich, limit, beta, width=400, height=250):
         title=alt.Title("The gap on a log scale", subtitle=f"A factor β = {beta:.2f} per iteration"),
     )
     return alt.hconcat(squeeze, gap_chart, spacing=40)
+
+
+@app.function(hide_code=True)
+def convergence_chart(series, limit, limit_label, title, subtitle, width=820, height=260):
+    """Certainty equivalent per game against the horizon n. series is a list of (name, values, color)."""
+    names = [name for name, _, _ in series]
+    # Pad the range by at least half a chip, so a deterministic cost is drawn as a flat line
+    # instead of magnified rounding noise.
+    low = min(float(limit), min(float(np.min(values)) for _, values, _ in series))
+    high = max(float(limit), max(float(np.max(values)) for _, values, _ in series))
+    pad = max(0.06 * (high - low), 0.5)
+    y_scale = alt.Scale(domain=[low - pad, high + pad], nice=False)
+    data = alt.InlineData(
+        values=[
+            {"n": i + 1, "series": name, "value": round(float(v), 9)}
+            for name, values, _ in series
+            for i, v in enumerate(values)
+        ]
+    )
+    base = alt.Chart(data).encode(
+        x=alt.X(
+            "n:Q",
+            title="horizon n (logarithmic scale)",
+            scale=alt.Scale(type="log", nice=False),
+            axis=alt.Axis(values=[1, 3, 10, 30, 100, 300], format="d"),
+        ),
+        y=alt.Y(
+            "value:Q",
+            title="certainty equivalent per game",
+            scale=y_scale,
+        ),
+        color=alt.Color(
+            "series:N",
+            scale=alt.Scale(domain=names, range=[color for _, _, color in series]),
+            legend=alt.Legend(symbolType="stroke"),
+        ),
+    )
+    tips = [
+        alt.Tooltip("series:N", title="utility"),
+        alt.Tooltip("n:Q", title="n"),
+        alt.Tooltip("value:Q", title="per game", format=".3f"),
+    ]
+    level = alt.Chart(alt.InlineData(values=[{"v": float(limit), "n": len(series[0][1]), "t": limit_label}]))
+    return (
+        level.mark_rule(color=MUTED, strokeWidth=11, opacity=0.28).encode(y=alt.Y("v:Q", scale=y_scale))
+        + level.mark_text(align="right", dx=-4, dy=14, fontSize=13, color=INK).encode(
+            x="n:Q", y=alt.Y("v:Q", scale=y_scale), text="t:N"
+        )
+        + base.mark_line()
+        + hover_points(base, tips)
+    ).properties(width=width, height=height, title=alt.Title(title, subtitle=subtitle))
+
+
+@app.function(hide_code=True)
+def stake_curve_chart(stakes, curves, limits, y_domain, title, subtitle, width=400, height=290):
+    """Certainty equivalent per game of each constant stake.
+
+    curves and limits are lists of (name, values over the stakes, color). Curves are solid
+    with a ring on their minimum; limits are wide translucent bands.
+    """
+    names = [name for name, _, _ in curves]
+    colors = [color for _, _, color in curves]
+    y_scale = alt.Scale(domain=y_domain, nice=False)
+
+    def best_index(values):
+        # No ring on a flat curve: every stake is then optimal.
+        return int(np.argmin(values)) if np.ptp(values) > 1e-9 else -1
+
+    def records(items):
+        return [
+            {"a": float(a), "series": name, "value": float(v), "best": bool(i == best_index(values))}
+            for name, values, _ in items
+            for i, (a, v) in enumerate(zip(stakes, values))
+        ]
+
+    x = alt.X(
+        "a:Q",
+        title="constant stake a",
+        scale=alt.Scale(domain=[stakes[0] - 0.4, stakes[-1] + 0.4], nice=False),
+        axis=alt.Axis(values=list(range(int(stakes[-1]) + 1)), format="d", grid=False),
+    )
+    y = alt.Y("value:Q", title="certainty equivalent per game", scale=y_scale)
+    color = alt.Color(
+        "series:N", scale=alt.Scale(domain=names, range=colors), legend=alt.Legend(symbolType="stroke")
+    )
+    # A limit is drawn as a wide translucent band, so it stays visible under a curve that lies on it.
+    layers = []
+    for item in limits:
+        data = alt.Chart(alt.InlineData(values=records([item])))
+        layers.append(
+            data.mark_line(color=MUTED, strokeWidth=11, opacity=0.28, strokeCap="round", clip=True).encode(x=x, y=y)
+        )
+    base = alt.Chart(alt.InlineData(values=records(curves))).encode(x=x, y=y, color=color)
+    layers.append(base.mark_line(clip=True, interpolate="monotone"))
+    layers.append(
+        base.transform_filter("datum.best").mark_point(
+            size=330, filled=False, strokeWidth=2.6, opacity=1, clip=True
+        )
+    )
+    layers.append(
+        hover_points(
+            base,
+            [
+                alt.Tooltip("series:N", title="utility"),
+                alt.Tooltip("a:Q", title="stake"),
+                alt.Tooltip("value:Q", title="per game", format=".3f"),
+            ],
+        )
+    )
+    return alt.layer(*layers).properties(
+        width=width, height=height, title=alt.Title(title, subtitle=subtitle)
+    )
 
 
 if __name__ == "__main__":
