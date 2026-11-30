@@ -366,6 +366,19 @@ def _(family_radio):
     return (gamma_slider,)
 
 
+@app.cell(hide_code=True)
+def _(horizon_slider):
+    stage_slider = mo.ui.slider(
+        1,
+        horizon_slider.value - 1,
+        step=1,
+        value=horizon_slider.value // 2,
+        label="Game $k$",
+        show_value=True,
+    )
+    return (stage_slider,)
+
+
 @app.cell
 def _(family_radio, gamma_slider, horizon_slider, p_slider):
     N = horizon_slider.value
@@ -467,6 +480,91 @@ def _(
         ],
         gap=1,
     )
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ### 1.4 Why the accumulated cost is part of the state
+
+    With a power utility the decision depends on what has already been paid, and that is exactly why Theorem 1 carries the accumulated cost $y$ in the state. To see it, fix $p$ and a game $k$ and plot the optimal stake $f^*_{N-k}(y)$ against $y$, again one curve per $\gamma$. The paper's Figure 2 also shows a decision that depends on a state variable, the capital, but for a different reason: there the capital limits the stake, $D(x) = [0, x]$.
+
+    After $k$ games the accumulated cost lies between $k\underline{c} = k$ and $k\bar{c} = 21k$, which is why the horizontal axis starts at $k$. The map on the right shows the whole decision rule of your gambler on that cone.
+    """)
+
+
+@app.cell
+def _(N, curve_specs, family, gamma, p_win):
+    # Decision rules at the chosen p: the refined stakes of every curve, plus the lattice
+    # policies of your gambler and of the risk-neutral one.
+    curve_stakes = [solve(family_, gamma_, p_win, N)[2] for _, family_, gamma_, _, _ in curve_specs]
+    policy = solve(family, gamma, p_win, N)[1]
+    policy_neutral = solve("power", 1.0, p_win, N)[1]
+    return curve_stakes, policy, policy_neutral
+
+
+@app.cell(hide_code=True, expand_output=True)
+def _(
+    N,
+    curve_specs,
+    curve_stakes,
+    family,
+    family_radio,
+    gamma,
+    gamma_slider,
+    p_slider,
+    p_win,
+    policy,
+    stage_slider,
+):
+    _k = min(stage_slider.value, N - 1)
+    # Lattice points that can be reached after k games, and the stake at each of them.
+    _j = np.arange(_k * (FEE - MAX_STAKE) * UNIT, _k * (FEE + MAX_STAKE) * UNIT + 1)
+    _series = []
+    _shown = np.unique(np.r_[_j[:: 2 * UNIT], _j[-1]])  # one point every two chips is plenty
+    for _u, (_name, _, _, _color, _dash) in enumerate(curve_specs):
+        _series.append((_name, _shown / UNIT, curve_stakes[_u][N - _k - 1][_shown], _color, _dash))
+    fig_stake_by_cost = family_chart(
+        _series,
+        x_title="accumulated cost y",
+        y_title="optimal stake",
+        title=f"Optimal stake in game {_k} (p = {p_win:g})",
+        subtitle=(
+            "Flat lines: exponential utility ignores the accumulated cost (Corollary 1)"
+            if family == "exponential"
+            else "The stake depends on what has been paid"
+        ),
+        y_domain=[-0.6, MAX_STAKE + 0.6],
+        legend_columns=3,
+        width=430,
+        height=300,
+    )
+    fig_stake_map = stake_map(
+        policy,
+        title=f"Decision rule of your gambler (γ = {gamma:g})",
+        subtitle="Quarter-chip policy over (game, accumulated cost)",
+        width=380,
+        height=300,
+    )
+    mo.vstack(
+        [
+            mo.hstack([family_radio, gamma_slider], justify="start", gap=2),
+            mo.hstack([p_slider, stage_slider], justify="start", gap=2),
+            mo.hstack([fig_stake_by_cost, fig_stake_map], justify="space-between", align="start"),
+        ],
+        gap=1,
+    )
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    **What to look for.**
+
+    - **Exponential utility**: horizontal lines and a map of one color. Constant absolute risk aversion means the past does not matter, so the extra state component can be dropped. This is Corollary 1, the classical risk-sensitive case.
+    - **Power utility**: the stake changes with the accumulated cost. The Arrow-Pratt coefficient $(1-\gamma)/y$ fades as costs pile up, so a gambler who has already paid a lot behaves more like the risk-neutral one; on a favorable game with $\gamma > 1$ this means the stake rises towards the cap. The decision genuinely depends on $y$: this is why Theorem 1 needs the extended state space.
+    - In the paper the exponential gambler's decision depends on the capital only through the budget constraint (Figure 2). With a fixed cap, as here, nothing depends on the past.
+    """)
 
 
 @app.cell(hide_code=True)
@@ -603,6 +701,71 @@ def family_chart(
     layers.append(hover_points(base, tips))
     return alt.layer(*layers).properties(
         width=width, height=height, title=alt.Title(title, subtitle=subtitle)
+    )
+
+
+@app.function(hide_code=True)
+def stake_map(policy, title, subtitle, width=380, height=300):
+    """Optimal stake over (game k, accumulated cost y) on the reachable cone.
+
+    policy[n - 1][j] is the stake index with n games to go at lattice point j. Runs of equal
+    stakes in a column are merged into one rectangle.
+    """
+    N = len(policy)
+    c_min, c_max = (FEE - MAX_STAKE) * UNIT, (FEE + MAX_STAKE) * UNIT
+    records = []
+    for k in range(N):
+        rule = policy[N - k - 1][k * c_min : k * c_max + 1]
+        cuts = np.flatnonzero(np.diff(rule)) + 1
+        for start, end in zip(np.append(0, cuts), np.append(cuts, len(rule))):
+            records.append(
+                {
+                    "k0": k - 0.5,
+                    "k1": k + 0.5,
+                    "game": k,
+                    "y0": float(k * c_min + start - 0.5) / UNIT,
+                    "y1": float(k * c_min + end - 0.5) / UNIT,
+                    "from": float(k * c_min + start) / UNIT,
+                    "to": float(k * c_min + end - 1) / UNIT,
+                    "stake": float(STAKES[rule[start]]),
+                }
+            )
+    return (
+        alt.Chart(alt.InlineData(values=records))
+        .mark_rect()
+        .encode(
+            x=alt.X(
+                "k0:Q",
+                title="game k",
+                scale=alt.Scale(domain=[-0.5, N - 0.5], nice=False),
+                axis=alt.Axis(grid=False, tickMinStep=1),
+            ),
+            x2="k1:Q",
+            y=alt.Y(
+                "y0:Q",
+                title="accumulated cost y",
+                scale=alt.Scale(domain=[0, (N - 1) * c_max / UNIT], nice=False),
+            ),
+            y2="y1:Q",
+            color=alt.Color(
+                "stake:Q",
+                scale=alt.Scale(domain=[0, MAX_STAKE], range=["#D3E2F4", ACCENT, NAVY]),
+                legend=alt.Legend(
+                    title="stake",
+                    type="gradient",
+                    orient="right",
+                    gradientLength=height - 40,
+                    values=[0, 5, 10],
+                ),
+            ),
+            tooltip=[
+                alt.Tooltip("game:Q", title="game"),
+                alt.Tooltip("from:Q", title="cost from"),
+                alt.Tooltip("to:Q", title="to"),
+                alt.Tooltip("stake:Q", title="optimal stake"),
+            ],
+        )
+        .properties(width=width, height=height, title=alt.Title(title, subtitle=subtitle))
     )
 
 
