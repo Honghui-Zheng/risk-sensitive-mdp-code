@@ -489,7 +489,7 @@ def _():
 
     With a power utility the decision depends on what has already been paid, and that is exactly why Theorem 1 carries the accumulated cost $y$ in the state. To see it, fix $p$ and a game $k$ and plot the optimal stake $f^*_{N-k}(y)$ against $y$, again one curve per $\gamma$. The paper's Figure 2 also shows a decision that depends on a state variable, the capital, but for a different reason: there the capital limits the stake, $D(x) = [0, x]$.
 
-    After $k$ games the accumulated cost lies between $k\underline{c} = k$ and $k\bar{c} = 21k$, which is why the horizontal axis starts at $k$. The map on the right shows the whole decision rule of your gambler on that cone.
+    The rule $f^*_{N-k}(y)$ is defined for every $y \ge 0$, so the curves start at zero. A gambler who starts with nothing paid has, after $k$ games, an accumulated cost between $k\underline{c} = k$ and $k\bar{c} = 21k$; the dotted line marks the lower end, and costs to its left cannot occur. The map on the right shows the whole decision rule of your gambler on the reachable cone.
     """)
 
 
@@ -518,8 +518,9 @@ def _(
     stage_slider,
 ):
     _k = min(stage_slider.value, N - 1)
-    # Lattice points that can be reached after k games, and the stake at each of them.
-    _j = np.arange(_k * (FEE - MAX_STAKE) * UNIT, _k * (FEE + MAX_STAKE) * UNIT + 1)
+    # The rule f*_{N-k}(y) is defined for every y >= 0. Starting from zero, the accumulated cost
+    # after k games is at least k * c_min; the dotted line marks that point.
+    _j = np.arange(0, _k * (FEE + MAX_STAKE) * UNIT + 1)
     _series = []
     _shown = np.unique(np.r_[_j[:: 2 * UNIT], _j[-1]])  # one point every two chips is plenty
     for _u, (_name, _, _, _color, _dash) in enumerate(curve_specs):
@@ -530,11 +531,14 @@ def _(
         y_title="optimal stake",
         title=f"Optimal stake in game {_k} (p = {p_win:g})",
         subtitle=(
-            "Flat lines: exponential utility ignores the accumulated cost (Corollary 1)"
+            "Flat lines: exponential utility ignores the accumulated cost"
             if family == "exponential"
             else "The stake depends on what has been paid"
-        ),
+        )
+        + f". Left of the dotted line: not reachable after {_k} games",
         y_domain=[-0.6, MAX_STAKE + 0.6],
+        x_domain=[0, _k * (FEE + MAX_STAKE)],
+        reference=(_k * (FEE - MAX_STAKE), "x"),
         legend_columns=3,
         width=430,
         height=300,
