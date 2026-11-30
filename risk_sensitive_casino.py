@@ -346,7 +346,7 @@ def _():
         inline=True,
     )
     horizon_slider = mo.ui.slider(
-        5, 30, step=1, value=20, label="Horizon $N$", show_value=True, debounce=True
+        5, 30, step=1, value=20, label="Horizon $N$ (updates on release)", show_value=True, debounce=True
     )
     p_slider = mo.ui.slider(
         0.05,
@@ -360,19 +360,18 @@ def _():
 
 
 @app.cell(hide_code=True)
-def _(family_radio):
-    if family_radio.value == "power":
-        gamma_slider = mo.ui.slider(
-            steps=[0.25, 0.5, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50],
-            value=15,
-            label=r"Your $\gamma$",
-            show_value=True,
-        )
-    else:
-        gamma_slider = mo.ui.slider(
-            -0.1, 0.5, step=0.01, value=0.15, label=r"Your $\gamma$", show_value=True
-        )
-    return (gamma_slider,)
+def _():
+    # One slider per family, created once: switching the family keeps both values.
+    gamma_power_slider = mo.ui.slider(
+        steps=[0.25, 0.5, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50],
+        value=15,
+        label=r"Your $\gamma$ (power)",
+        show_value=True,
+    )
+    gamma_exp_slider = mo.ui.slider(
+        -0.1, 0.5, step=0.01, value=0.15, label=r"Your $\gamma$ (exponential)", show_value=True
+    )
+    return gamma_exp_slider, gamma_power_slider
 
 
 @app.cell(hide_code=True)
@@ -389,10 +388,16 @@ def _(horizon_slider):
 
 
 @app.cell
-def _(family_radio, gamma_slider, horizon_slider, p_slider):
+def _(
+    family_radio,
+    gamma_exp_slider,
+    gamma_power_slider,
+    horizon_slider,
+    p_slider,
+):
     N = horizon_slider.value
     family = family_radio.value
-    gamma = round(gamma_slider.value, 2)
+    gamma = round((gamma_power_slider if family == "power" else gamma_exp_slider).value, 2)
     p_win = round(p_slider.value, 2)
     U, U_inv = utility(family, gamma)
 
@@ -414,10 +419,12 @@ def _(family_radio, gamma_slider, horizon_slider, p_slider):
             ("γ = 10", "power", 10.0, NAVY, [1, 0]),
             ("γ = 30", "power", 30.0, ROSE, [1, 0]),
         ]
-    # Your own gamma gets a curve of its own, unless it is one of the fixed ones already.
-    if all(gamma != gamma_ for _, _, gamma_, _, _ in curve_specs):
-        _seeking = gamma < (0 if family == "exponential" else 1)  # dashed, like the other risk seekers
-        curve_specs.append((f"your γ = {gamma:g}", family, gamma, GOLD, [7, 4] if _seeking else [1, 0]))
+    # Your own gamma is always the gold curve. If it equals one of the fixed values, that curve
+    # becomes yours instead of being drawn twice.
+    _seeking = gamma < (0 if family == "exponential" else 1)  # dashed, like the other risk seekers
+    _yours = (f"your γ = {gamma:g}", family, gamma, GOLD, [7, 4] if _seeking else [1, 0])
+    _fixed = [spec for spec in curve_specs if not (spec[1] == family and spec[2] == gamma)]
+    curve_specs = _fixed + [_yours]
     return N, U, U_inv, curve_specs, family, gamma, p_win
 
 
@@ -436,7 +443,8 @@ def _(
     family,
     family_radio,
     gamma,
-    gamma_slider,
+    gamma_exp_slider,
+    gamma_power_slider,
     horizon_slider,
     stake_curves,
 ):
@@ -447,10 +455,14 @@ def _(
     # Closed form as dots, where there is one.
     _check = np.round(np.arange(0.05, 1.0, 0.05), 2)
     _markers = None
-    _subtitle = f"{family.capitalize()} utility, N = {N}. Lines: value iteration, interpolated between quarter chips"
+    _subtitle = (
+        "Exponential utility: the same curves for every N (Corollary 1)"
+        if family == "exponential"
+        else f"Power utility, N = {N}. The curves move with N"
+    )
     if family == "exponential" and gamma != 0:
         _markers = [(_check, exponential_stake(_check, gamma), GOLD)]
-        _subtitle = f"Exponential utility, N = {N}. Lines: value iteration. Dots: closed form for your γ"
+        _subtitle = "Exponential utility: the same curves for every N (Corollary 1). Dots: closed form for your γ"
     fig_stake_by_p = family_chart(
         _series,
         x_title="success probability p",
@@ -484,7 +496,11 @@ def _(
         )
     mo.vstack(
         [
-            mo.hstack([family_radio, gamma_slider, horizon_slider], justify="start", gap=2),
+            mo.hstack(
+                [family_radio, gamma_power_slider if family == "power" else gamma_exp_slider, horizon_slider],
+                justify="start",
+                gap=2,
+            ),
             mo.hstack([fig_stake_by_p, _notes], widths=[1.7, 1], align="center", gap=2),
         ],
         gap=1,
@@ -520,7 +536,8 @@ def _(
     family,
     family_radio,
     gamma,
-    gamma_slider,
+    gamma_exp_slider,
+    gamma_power_slider,
     p_slider,
     p_win,
     policy,
@@ -561,7 +578,11 @@ def _(
     )
     mo.vstack(
         [
-            mo.hstack([family_radio, gamma_slider], justify="start", gap=2),
+            mo.hstack(
+                [family_radio, gamma_power_slider if family == "power" else gamma_exp_slider],
+                justify="start",
+                gap=2,
+            ),
             mo.hstack([p_slider, stage_slider], justify="start", gap=2),
             mo.hstack([fig_stake_by_cost, fig_stake_map], justify="space-between", align="start"),
         ],
@@ -665,7 +686,8 @@ def _(
     family_radio,
     frontier,
     gamma,
-    gamma_slider,
+    gamma_exp_slider,
+    gamma_power_slider,
     p_slider,
     p_win,
     pmf,
@@ -715,7 +737,11 @@ def _(
     )
     mo.vstack(
         [
-            mo.hstack([family_radio, gamma_slider, p_slider], justify="start", gap=2),
+            mo.hstack(
+                [family_radio, gamma_power_slider if family == "power" else gamma_exp_slider, p_slider],
+                justify="start",
+                gap=2,
+            ),
             mo.md(
                 f"$N = {N}$ games with $p = {p_win:g}$. Your gambler is **{_attitude}** ({_name})."
             ),
