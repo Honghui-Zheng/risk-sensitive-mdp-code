@@ -472,7 +472,7 @@ def _(
         y_domain=[-0.3, MAX_STAKE + 0.5],
         x_domain=[0, 1],
         markers=_markers,
-        legend_columns=4,
+        legend_columns=3,
         width=560,
         height=310,
     )
@@ -561,19 +561,19 @@ def _(
             if family == "exponential"
             else "The stake depends on what has been paid"
         )
-        + f". Left of the dotted line: not reachable after {_k} games",
+        + f". Left of the dotted line: unreachable after {_k} games",
         y_domain=[-0.6, MAX_STAKE + 0.6],
         x_domain=[0, _k * (FEE + MAX_STAKE)],
         reference=(_k * (FEE - MAX_STAKE), "x"),
-        legend_columns=3,
-        width=430,
+        legend_columns=1,
+        width=400,
         height=300,
     )
     fig_stake_map = stake_map(
         policy,
-        title=f"Decision rule of your gambler (γ = {gamma:g})",
-        subtitle="Quarter-chip policy over (game, accumulated cost)",
-        width=380,
+        title="Decision rule of your gambler",
+        subtitle=f"γ = {gamma:g}. Quarter-chip policy over (game, accumulated cost)",
+        width=340,
         height=300,
     )
     mo.vstack(
@@ -1356,6 +1356,21 @@ def _():
 
 
 @app.function(hide_code=True)
+def fitted_title(title, subtitle, width):
+    """Chart title and subtitle, wrapped so that neither is wider than the plot.
+
+    Vega does not wrap titles: a long subtitle would make the whole chart wider than its plot
+    and push a neighbouring chart off the page.
+    """
+    import textwrap
+
+    return alt.Title(
+        textwrap.wrap(title, max(int(width / 8.4), 20)),
+        subtitle=textwrap.wrap(subtitle, max(int(width / 6.6), 28)),
+    )
+
+
+@app.function(hide_code=True)
 def hover_points(chart, tooltip):
     """Invisible, generously sized points that give a line chart a hover target."""
     return chart.mark_point(size=220, opacity=0, clip=True).encode(tooltip=tooltip)
@@ -1380,7 +1395,7 @@ def game_chart():
         tooltip=[alt.Tooltip("stake:Q"), alt.Tooltip("outcome:N"), alt.Tooltip("cost:Q")],
     )
     return (spans + dots).properties(
-        width=380, height=200, title=alt.Title("Cost of one game", subtitle="A larger stake widens the gamble")
+        width=380, height=200, title=fitted_title("Cost of one game", "A larger stake widens the gamble", 380)
     )
 
 
@@ -1435,7 +1450,11 @@ def family_chart(
         color=alt.Color(
             "series:N",
             scale=alt.Scale(domain=names, range=[color for _, _, _, color, _ in merged]),
-            legend=alt.Legend(symbolType="stroke", columns=legend_columns),
+            legend=alt.Legend(
+                symbolType="stroke",
+                columns=legend_columns,
+                labelLimit=max(int(width / legend_columns) - 34, 90),
+            ),
         ),
         strokeDash=alt.StrokeDash(
             "series:N", scale=alt.Scale(domain=names, range=[dash for _, _, _, _, dash in merged])
@@ -1479,7 +1498,7 @@ def family_chart(
     ]
     layers.append(hover_points(base, tips))
     return alt.layer(*layers).properties(
-        width=width, height=height, title=alt.Title(title, subtitle=subtitle)
+        width=width, height=height, title=fitted_title(title, subtitle, width)
     )
 
 
@@ -1544,7 +1563,7 @@ def stake_map(policy, title, subtitle, width=380, height=300):
                 alt.Tooltip("stake:Q", title="optimal stake"),
             ],
         )
-        .properties(width=width, height=height, title=alt.Title(title, subtitle=subtitle))
+        .properties(width=width, height=height, title=fitted_title(title, subtitle, width))
     )
 
 
@@ -1609,7 +1628,7 @@ def level_map(y, rules, beta, title, subtitle, width=860, height=300):
                 alt.Tooltip("stake:Q", title="optimal stake"),
             ],
         )
-        .properties(width=width, height=height, title=alt.Title(title, subtitle=subtitle))
+        .properties(width=width, height=height, title=fitted_title(title, subtitle, width))
     )
 
 
@@ -1657,9 +1676,10 @@ def frontier_chart(points, width=300, height=240):
     return alt.layer(path, dots, *labels).properties(
         width=width,
         height=height,
-        title=alt.Title(
+        title=fitted_title(
             "Mean against spread of the total cost",
-            subtitle="One point per distinct optimal law. Gold: yours. Black: risk neutral",
+            "One point per distinct optimal law. Gold: yours. Black: risk neutral",
+            width,
         ),
     )
 
@@ -1811,7 +1831,7 @@ def sandwich_chart(sandwich, limit, beta, width=400, height=250):
     ).properties(
         width=width,
         height=height,
-        title=alt.Title("Value iteration from above and from below", subtitle="The band between the bounds closes"),
+        title=fitted_title("Value iteration from above and from below", "The band between the bounds closes", width),
     )
 
     gap = sandwich["upper"] - sandwich["lower"]
@@ -1836,7 +1856,7 @@ def sandwich_chart(sandwich, limit, beta, width=400, height=250):
     ).properties(
         width=width - 60,
         height=height,
-        title=alt.Title("The gap on a log scale", subtitle=f"A factor β = {beta:.2f} per iteration"),
+        title=fitted_title("The gap on a log scale", f"A factor β = {beta:.2f} per iteration", width - 60),
     )
     return alt.hconcat(squeeze, gap_chart, spacing=40)
 
@@ -1889,7 +1909,7 @@ def convergence_chart(series, limit, limit_label, title, subtitle, width=820, he
         )
         + base.mark_line()
         + hover_points(base, tips)
-    ).properties(width=width, height=height, title=alt.Title(title, subtitle=subtitle))
+    ).properties(width=width, height=height, title=fitted_title(title, subtitle, width))
 
 
 @app.function(hide_code=True)
@@ -1949,7 +1969,7 @@ def stake_curve_chart(stakes, curves, limits, y_domain, title, subtitle, width=4
         )
     )
     return alt.layer(*layers).properties(
-        width=width, height=height, title=alt.Title(title, subtitle=subtitle)
+        width=width, height=height, title=fitted_title(title, subtitle, width)
     )
 
 
