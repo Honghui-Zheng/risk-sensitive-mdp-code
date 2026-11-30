@@ -16,6 +16,11 @@ with app.setup(hide_code=True):
     import altair as alt
     import marimo as mo
     import numpy as np
+    from altair.utils import schemapi
+
+    # Altair validates every chart object as it is built. That makes a slider drag several times
+    # slower, so it is switched off; the charts are checked once, when the notebook is tested.
+    schemapi.DEBUG_MODE = False
 
     # Palette of the slide deck (JHU Heritage Blue and its secondary colors).
     NAVY, ACCENT, SKY = "#002D72", "#68ACE5", "#0077D8"
@@ -222,7 +227,7 @@ def refine_minimizer(q, best):
 
 
 @app.function
-def value_iteration(U, p, N):
+def value_iteration(U, p, N, rules=True):
     """Theorem 1(b): V_0 = U, V_n = T V_{n-1} on a lattice with UNIT points per chip.
 
     Returns V_N(0) and two lists indexed by n - 1, the number of games to go minus one:
@@ -230,6 +235,9 @@ def value_iteration(U, p, N):
     j / UNIT chips, and refined[n - 1][j] is the same minimizer located between lattice points,
     in chips (used for plotting only). With n games to go at most (N - n) * c_max has been
     paid, so V_n is only needed (and only computed) for those costs.
+
+    With rules=False only the values are iterated and the two lists hold the first game alone,
+    which is about twice as fast and enough for the stake of the first game.
     """
     fee, cap = FEE * UNIT, MAX_STAKE * UNIT
     c_max = fee + cap
@@ -240,10 +248,11 @@ def value_iteration(U, p, N):
         width = (N - n) * c_max + 1
         shifted = np.lib.stride_tricks.sliding_window_view(V, width)  # shifted[j] = V[j : j + width]
         q = p * shifted[fee - stake] + (1 - p) * shifted[fee + stake]  # win: K - a, lose: K + a
-        best = q.argmin(axis=0)
-        policy.append(best.astype(np.int8))
-        refined.append(refine_minimizer(q, best).astype(np.float32))
-        V = q[best, np.arange(width)]
+        if rules or n == N:
+            best = q.argmin(axis=0)
+            policy.append(best.astype(np.int8))
+            refined.append(refine_minimizer(q, best).astype(np.float32))
+        V = q.min(axis=0)
     return V[0], policy, refined
 
 
@@ -300,13 +309,13 @@ def first_stakes(family, gamma, p_grid, N):
     for p in p_grid:
         key = (family, float(gamma), float(p), int(N))
         if key not in FIRST_STAKES:
-            FIRST_STAKES[key] = float(value_iteration(utility(family, gamma)[0], p, N)[2][-1][0])
+            FIRST_STAKES[key] = float(value_iteration(utility(family, gamma)[0], p, N, rules=False)[2][-1][0])
         stakes.append(FIRST_STAKES[key])
     return np.array(stakes)
 
 
 @app.function
-def stake_curve(family, gamma, N, p_grid, max_change=0.5, depth=7):
+def stake_curve(family, gamma, N, p_grid, max_change=0.4, depth=8):
     """First-game stake against p, sampled more finely wherever it changes quickly.
 
     Starting from p_grid, every interval over which the stake changes by more than max_change
@@ -414,7 +423,7 @@ def _(family_radio, gamma_slider, horizon_slider, p_slider):
 
 @app.cell
 def _(N, curve_specs):
-    p_grid = np.round(np.arange(0.02, 0.99, 0.02), 2)
+    p_grid = np.round(np.arange(0.02, 0.99, 0.04), 2)  # refined automatically where the stake moves
     # One (success probabilities, stakes) pair per curve.
     stake_curves = [stake_curve(family_, gamma_, N, p_grid) for _, family_, gamma_, _, _ in curve_specs]
     return (stake_curves,)
@@ -972,7 +981,7 @@ def _():
 
 
 @app.function
-def discounted_power_rules(gamma, beta, p, n_games=40, horizon=120, dy=0.1):
+def discounted_power_rules(gamma, beta, p, n_games=40, horizon=120, dy=0.25):
     """Approximate optimal stakes of the discounted problem with power utility.
 
     Backward induction over the games k = horizon - 1, ..., 0 on a grid for the discounted cost y
@@ -983,21 +992,23 @@ def discounted_power_rules(gamma, beta, p, n_games=40, horizon=120, dy=0.1):
     """
     U, U_inv = utility("power", gamma)
     y = np.arange(0.0, (FEE + MAX_STAKE) / (1 - beta) + dy, dy)
-    v = U(y + beta**horizon * (FEE - MAX_STAKE) / (1 - beta))  # b_low at z = beta^horizon
+    # The value is stored as a certainty equivalent, U^{-1}(v): that function of y is nearly
+    # linear, so linear interpolation is far more accurate on it than on v itself.
+    ce = y + beta**horizon * (FEE - MAX_STAKE) / (1 - beta)  # b_low at z = beta^horizon
     rules = np.zeros((n_games, len(y)))
     for k in range(horizon - 1, -1, -1):
         z = beta**k
         q = np.stack(
             [
-                p * np.interp(y + z * (FEE - a), y, v) + (1 - p) * np.interp(y + z * (FEE + a), y, v)
+                p * U(np.interp(y + z * (FEE - a), y, ce)) + (1 - p) * U(np.interp(y + z * (FEE + a), y, ce))
                 for a in STAKES
             ]
         )
         best = q.argmin(axis=0)
         if k < n_games:
             rules[k] = STAKES[best]
-        v = q[best, np.arange(len(y))]
-    return y, rules, float(U_inv(v[0]))
+        ce = U_inv(q[best, np.arange(len(y))])
+    return y, rules, float(ce[0])
 
 
 @app.cell(hide_code=True)
@@ -1707,16 +1718,14 @@ def distribution_chart(laws, width=880, height=125):
         )
         # The mean is labelled to the left of its rule and the quantile to the right, so the
         # two labels cannot collide when the law is narrow.
-        texts = alt.layer(
-            *[
-                marks.transform_filter(condition)
-                .mark_text(align=align, dx=dx, baseline="top", fontSize=14, color=INK)
-                .encode(x=alt.X("x:Q", scale=x_scale), y=alt.Y("top:Q", scale=y_scale), text="text:N")
-                for condition, align, dx in [("!datum.dash", "right", -6), ("datum.dash", "left", 6)]
-            ]
-        )
+        texts = [
+            marks.transform_filter(condition)
+            .mark_text(align=align, dx=dx, baseline="top", fontSize=14, color=INK)
+            .encode(x=alt.X("x:Q", scale=x_scale), y=alt.Y("top:Q", scale=y_scale), text="text:N")
+            for condition, align, dx in [("!datum.dash", "right", -6), ("datum.dash", "left", 6)]
+        ]
         rows.append(
-            (rects + rules + texts).properties(
+            alt.layer(rects, rules, *texts).properties(
                 width=width, height=height, title=alt.Title(name, fontSize=15, color=INK, offset=6)
             )
         )
