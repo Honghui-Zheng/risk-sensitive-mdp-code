@@ -3,5 +3,9 @@ __pycache__/
 *.pyc
 .venv/
 .DS_Store
-__marimo__/
+# marimo's cache, except the stored outputs that molab renders
+__marimo__/*
+!__marimo__/session/
+__marimo__/session/*
+!__marimo__/session/risk_sensitive_casino.py.json
 *.html
