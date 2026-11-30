@@ -1206,6 +1206,20 @@ def exponential_ce(p, stake, gamma):
     return FEE + np.log(p * np.exp(-gamma * stake) + (1 - p) * np.exp(gamma * stake)) / gamma
 
 
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ### 3.5 Example for Theorem 7: the best constant stake as the horizon grows
+
+    Take a favorable game and compare the constant stakes. For each utility, find the stake that minimizes the certainty equivalent per game over $n$ games, and let $n$ grow.
+
+    - **Power utility.** For small $n$ a risk-averse gambler prefers a small stake. As $n$ grows the best stake moves to the cap $\bar{a}$, the risk-neutral optimum, for every $\gamma \ge 1$: this is Theorem 7 at work.
+    - **Exponential utility.** The best stake does not depend on $n$ and stays at the Figure 3 amount. Theorem 7 has no counterpart here.
+
+    The chart shows the whole curves for one horizon $n$; the table below it lists the best stakes for several horizons at once.
+    """)
+
+
 @app.cell(hide_code=True, expand_output=True)
 def _(g_stake, n_avg_slider, p_avg, p_avg_slider, power_gammas, wins_pmfs):
     _n = n_avg_slider.value
@@ -1236,6 +1250,32 @@ def _(g_stake, n_avg_slider, p_avg, p_avg_slider, power_gammas, wins_pmfs):
         subtitle="The curves do not move. Rings: best stake",
     )
     _best = int(MAX_STAKE if p_avg > 0.5 else 0)
+
+    # Best constant stake for several horizons: the content of Theorem 7 in numbers.
+    def _argmin(values):
+        return "any" if np.ptp(values) < 1e-9 else f"{STAKES[int(np.argmin(values))]:g}"
+
+    _horizons = [1, 5, 20, 100, 300]
+    _rows = [
+        f"| Power, $\\gamma = {_g}$ | "
+        + " | ".join(_argmin(power_ce(wins_pmfs[_m], STAKES, _g)) for _m in _horizons)
+        + f" | {_best if p_avg != 0.5 else 'any'} |"
+        for _g in power_gammas
+    ] + [
+        f"| Exponential, $\\gamma = {_g}$ | "
+        + " | ".join([_argmin(exponential_ce(p_avg, STAKES, _g))] * (len(_horizons) + 1))
+        + " |"
+        for _g in _exp_gammas
+    ]
+    _table = mo.md(
+        "\n".join(
+            [
+                "| Best constant stake | " + " | ".join(f"$n = {_m}$" for _m in _horizons) + " | $n \\to \\infty$ |",
+                "|---|" + "---|" * (len(_horizons) + 1),
+                *_rows,
+            ]
+        )
+    )
     mo.vstack(
         [
             mo.hstack([p_avg_slider, n_avg_slider], justify="start", gap=2),
@@ -1246,6 +1286,7 @@ def _(g_stake, n_avg_slider, p_avg, p_avg_slider, power_gammas, wins_pmfs):
                 f"With $p = {p_avg:g}$ the risk-neutral optimum is the stake ${_best}$ "
                 f"with $g^* = {g_stake.min():.2f}$."
             ),
+            _table,
         ],
         gap=1,
     )
