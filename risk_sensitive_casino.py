@@ -1,0 +1,610 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#     "altair>=5.5",
+#     "marimo>=0.26.0",
+#     "numpy>=2.0",
+# ]
+# ///
+
+import marimo
+
+__generated_with = "0.26.0"
+app = marimo.App(width="medium", app_title="Risk-sensitive casino")
+
+with app.setup(hide_code=True):
+    import altair as alt
+    import marimo as mo
+    import numpy as np
+
+    # Palette of the slide deck (JHU Heritage Blue and its secondary colors).
+    NAVY, ACCENT, SKY = "#002D72", "#68ACE5", "#0077D8"
+    TEAL, ROSE, GOLD = "#009B77", "#CF4520", "#FF9E1B"
+    INK, MUTED, RULE, PALE = "#1F2933", "#66788A", "#CBD2D9", "#D5E4F5"
+    SERIES = [NAVY, SKY, TEAL, ROSE]
+    # The casino. Stakes and the fee are in chips. The cost lattice has UNIT points per chip,
+    # so the gambler can stake 0, 1/UNIT, 2/UNIT, ..., MAX_STAKE chips.
+    MAX_STAKE, FEE, UNIT = 10, 11, 4
+    STAKES = np.arange(MAX_STAKE * UNIT + 1) / UNIT  # admissible stakes, in chips
+    SOLUTIONS = {}  # finite-horizon problems that have already been solved, see solve()
+    FIRST_STAKES = {}  # first-game stakes that have already been computed, see first_stakes()
+
+    FONT = "Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif"
+
+    @alt.theme.register("talk", enable=True)
+    def talk_theme():
+        """One look for every chart: quiet axes, left-aligned titles, legends underneath."""
+        return alt.theme.ThemeConfig(
+            {
+                "config": {
+                    "background": "white",
+                    "font": FONT,
+                    "view": {"stroke": None},
+                    "axis": {
+                        "labelFontSize": 14,
+                        "titleFontSize": 14,
+                        "titleFontWeight": "normal",
+                        "titleColor": MUTED,
+                        "labelColor": INK,
+                        "gridColor": "#E8ECF0",
+                        "domainColor": RULE,
+                        "tickColor": RULE,
+                        "titlePadding": 8,
+                    },
+                    "title": {
+                        "anchor": "start",
+                        "fontSize": 17,
+                        "fontWeight": 600,
+                        "color": INK,
+                        "subtitleColor": MUTED,
+                        "subtitleFontSize": 13.5,
+                        "subtitlePadding": 4,
+                        "offset": 14,
+                    },
+                    "legend": {
+                        "orient": "bottom",
+                        "title": None,
+                        "labelFontSize": 14,
+                        "labelColor": INK,
+                        "symbolSize": 140,
+                        "symbolStrokeWidth": 3,
+                        "labelLimit": 420,
+                        "columnPadding": 18,
+                    },
+                    "line": {"strokeWidth": 2.5},
+                }
+            }
+        )
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    # Risk-sensitive MDPs: the casino game, computed
+
+    Companion notebook for the presentation of N. Bäuerle and U. Rieder, *More Risk-Sensitive Markov Decision Processes*, Mathematics of Operations Research 39(1), 2014.
+
+    A controller minimizes the **certainty equivalent** of the accumulated cost,
+
+    $$
+    \inf_{\sigma \in \Pi}\; U^{-1}\Bigl(\mathbb{E}^\sigma\bigl[U(C)\bigr]\Bigr),
+    \qquad C = \sum_{k} \beta^k c_k ,
+    $$
+
+    for a continuous, strictly increasing utility $U$. Because $C$ is a **cost**, a convex $U$ penalizes large outcomes and is *risk averse*; a concave $U$ is *risk seeking*.
+
+    | Family | $U(y)$ | Risk averse | Risk neutral | Risk seeking |
+    |---|---|---|---|---|
+    | Power | $\tfrac1\gamma y^\gamma$ | $\gamma > 1$ | $\gamma = 1$ | $0 < \gamma < 1$ |
+    | Logarithmic | $\log y$ | | | always (the limit $\gamma \to 0$ of the power family) |
+    | Exponential | $\tfrac1\gamma e^{\gamma y}$ | $\gamma > 0$ | $\gamma \to 0$ | $\gamma < 0$ |
+
+    One example runs through the whole notebook: a variant of the paper's casino game, changed so that it satisfies the paper's standing assumptions in every section. Each step states the mathematics first and then shows the code that implements it. Values, policies and laws are computed exactly on a lattice of quarter chips, without simulation; stakes drawn as curves are interpolated between lattice points.
+
+    | Part | Result of the paper | Slides |
+    |---|---|---|
+    | 1. Finite horizon | Theorem 1, Corollary 1, the casino figures | Sections 4 and 5 |
+    | 2. Discounted infinite horizon | Theorems 3 and 5, Corollary 3(c) | Section 6 |
+    | 3. Average cost | Theorems 6 and 7 | Section 7 |
+    """)
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ## The model: a casino with a table fee
+
+    A gambler plays a sequence of independent games, each won with probability $p$. Before every game the gambler chooses a stake $a \in \{0, \tfrac14, \tfrac12, \dots, \bar{a}\}$ (in chips) and pays a table fee $K$. With outcome $W = \pm 1$ the cost of one game is
+
+    $$
+    c(a, W) = K - a\,W \;\in\; [K - \bar{a},\; K + \bar{a}] ,
+    $$
+
+    the fee minus the winnings. Throughout, $\bar{a} = 10$ and $K = 11$, so $1 \le c \le 21$.
+
+    This is a variant of the casino game of Section 3.3 of the paper, with three changes.
+
+    - **Stakes are capped and a fee is charged**, so the one-stage cost is positive and bounded, $0 < \underline{c} \le c \le \bar{c}$. The paper needs this for the infinite-horizon and average-cost results, and its own casino game does not satisfy it.
+    - **The cap does not depend on the gambler's wealth.** In the paper the capital is the state and limits the stake, $D(x) = [0, x]$. Here every stake up to $\bar{a}$ is always available.
+    - **Costs are minimized** instead of rewards maximized. The exponential parameter therefore changes sign: the paper's risk-averse gambler has $\gamma < 0$, ours has $\gamma > 0$.
+
+    Formally the state is the outcome of the last game, $E = \{-1, +1\}$, the next state $X_{k+1} = W_{k+1}$ is drawn independently of everything else, and the one-stage cost is $c(x, a, x') = K - a\,x'$; the paper allows costs that depend on the next state (Remark 3). Nothing depends on the current outcome, so the value functions depend only on the components that the paper adds to the state: the accumulated cost $y$ and, with discounting, the discount level $z$. The outcome chain is recurrent under every policy, which is what Part 3 needs.
+    """)
+
+
+@app.cell(hide_code=True)
+def _():
+    _table = mo.md(
+        f"""
+        | Quantity | Value |
+        |---|---|
+        | Largest stake $\\bar{{a}}$ | {MAX_STAKE} chips |
+        | Smallest stake | 1/{UNIT} chip |
+        | Table fee $K$ | {FEE} |
+        | Cost of a game | $K - aW$ |
+        | Bounds $\\underline{{c}},\\ \\bar{{c}}$ | {FEE - MAX_STAKE}, {FEE + MAX_STAKE} |
+        | Mean cost of a game | $K - a(2p - 1)$ |
+        """
+    )
+    fig_game = game_chart()
+    mo.hstack([_table, fig_game], justify="start", gap=3, align="center")
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ## 1. Finite horizon: value iteration on the extended state space
+
+    ### 1.1 Utilities and certainty equivalents
+
+    Everything below is parametrized by a pair $(U, U^{-1})$. The value functions live on the utility scale, and $U^{-1}$ brings them back to cost units.
+
+    | Family | $U(y)$ | $U^{-1}(u)$ | Arrow-Pratt $-U''(y)/U'(y)$ |
+    |---|---|---|---|
+    | Power | $\tfrac1\gamma y^\gamma$ | $(\gamma u)^{1/\gamma}$ | $(1-\gamma)/y$ |
+    | Logarithmic | $\log y$ | $e^{u}$ | $1/y$ |
+    | Exponential | $\tfrac1\gamma e^{\gamma y}$ | $\tfrac1\gamma \log(\gamma u)$ | $-\gamma$ |
+
+    For costs the controller is risk averse when this coefficient is negative. The logarithm is the limit of the power family, since $(y^\gamma - 1)/\gamma \to \log y$ as $\gamma \to 0$. It has $U(0) = -\infty$, so strictly it falls outside the paper's assumption that $U$ is continuous on $[0, \infty)$; it is used here on positive costs only, which is legitimate because $c \ge \underline{c} > 0$.
+
+    Applied to a cost, the logarithm is risk seeking. On a favorable game it stakes the cap, just like the risk-neutral gambler; on fair and unfavorable games it may still gamble, especially over short horizons. It appears below only as a reference curve of the power family. In the paper it is applied to a reward, where it is risk averse and gives the Kelly fraction.
+    """)
+
+
+@app.function
+def utility(family, gamma):
+    """Return the utility U and its inverse U^{-1} for the chosen family."""
+    if family == "power":
+        return (lambda y: y**gamma / gamma), (lambda u: (gamma * u) ** (1.0 / gamma))
+    if family == "logarithmic":
+        # U(0) = -inf is never needed, because the cost is positive after one stage.
+        # The clip only keeps the unused y = 0 column of the value table finite.
+        return (lambda y: np.log(np.maximum(y, 1e-12))), np.exp
+    if gamma == 0:  # the exponential family tends to the identity as gamma -> 0
+        return (lambda y: 1.0 * y), (lambda u: 1.0 * u)
+    return (lambda y: np.exp(gamma * y) / gamma), (lambda u: np.log(gamma * u) / gamma)
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ### 1.2 Theorem 1: the Bellman recursion
+
+    The Bellman principle fails for $U^{-1}(\mathbb{E}[U(C^N)])$, because $U$ couples the cost already paid with the cost still to come. The paper repairs this by carrying the accumulated cost $y$ in the state. With $V_n(y) = \inf_\sigma \mathbb{E}^\sigma[U(C^n + y)]$:
+
+    **Theorem 1.** $V_0(y) = U(y)$ and, for $n = 1, \dots, N$,
+
+    $$
+    V_n(y) = \min_{a \in \{0, \dots, \bar{a}\}} \Bigl\{ p\, V_{n-1}(y + K - a) + (1 - p)\, V_{n-1}(y + K + a) \Bigr\} .
+    $$
+
+    If $f^*_n$ attains the minimum, the policy that stakes $f^*_{N-k}(y_k)$ in game $k$, where $y_k$ is the cost accumulated so far, is optimal, and $J_N = U^{-1}\bigl(V_N(0)\bigr)$.
+
+    The running cost has moved into the state, so the recursion has **zero stage cost and terminal cost $U$**. In the code $V$ is a vector over a lattice of accumulated costs with four points per chip, and a win or a loss is a shift of that vector by $K - a$ or $K + a$. Solved problems are cached, so that moving a slider back and forth does not repeat work.
+    """)
+
+
+@app.function
+def refine_minimizer(q, best):
+    """Minimizer between lattice points, in chips.
+
+    q[i, j] is the objective of stake index i at lattice point j, and best[j] its argmin.
+    Where the minimum is interior, return the vertex of the parabola through the three values
+    around it; at the ends of the stake range return the end point itself.
+    """
+    columns = np.arange(q.shape[1])
+    i = np.clip(best, 1, q.shape[0] - 2)
+    left, mid, right = q[i - 1, columns], q[i, columns], q[i + 1, columns]
+    curvature = left - 2 * mid + right
+    interior = (best == i) & (curvature > 0)
+    shift = np.where(interior, 0.5 * (left - right) / np.where(curvature > 0, curvature, 1.0), 0.0)
+    return (best + np.clip(shift, -0.5, 0.5)) / UNIT
+
+
+@app.function
+def value_iteration(U, p, N):
+    """Theorem 1(b): V_0 = U, V_n = T V_{n-1} on a lattice with UNIT points per chip.
+
+    Returns V_N(0) and two lists indexed by n - 1, the number of games to go minus one:
+    policy[n - 1][j] is the index into STAKES of the optimal stake when the accumulated cost is
+    j / UNIT chips, and refined[n - 1][j] is the same minimizer located between lattice points,
+    in chips (used for plotting only). With n games to go at most (N - n) * c_max has been
+    paid, so V_n is only needed (and only computed) for those costs.
+    """
+    fee, cap = FEE * UNIT, MAX_STAKE * UNIT
+    c_max = fee + cap
+    stake = np.arange(cap + 1)
+    V = U(np.arange(N * c_max + 1) / UNIT)  # V_0(y) = U(y)
+    policy, refined = [], []
+    for n in range(1, N + 1):
+        width = (N - n) * c_max + 1
+        shifted = np.lib.stride_tricks.sliding_window_view(V, width)  # shifted[j] = V[j : j + width]
+        q = p * shifted[fee - stake] + (1 - p) * shifted[fee + stake]  # win: K - a, lose: K + a
+        best = q.argmin(axis=0)
+        policy.append(best.astype(np.int8))
+        refined.append(refine_minimizer(q, best).astype(np.float32))
+        V = q[best, np.arange(width)]
+    return V[0], policy, refined
+
+
+@app.function
+def solve(family, gamma, p, N):
+    """Value iteration for a utility family and its parameter, cached in SOLUTIONS."""
+    key = (family, float(gamma), float(p), int(N))
+    if key not in SOLUTIONS:
+        if len(SOLUTIONS) > 400:
+            SOLUTIONS.clear()
+        SOLUTIONS[key] = value_iteration(utility(family, gamma)[0], p, N)
+    return SOLUTIONS[key]
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ### 1.3 The casino figures, from value iteration
+
+    The paper plots the optimal decision against the success probability $p$, one curve per $\gamma$ (Figures 1 and 3). The same kind of picture comes out of the recursion here: for every $p$ and every $\gamma$, run the value iteration and read off the stake of the first game, $f^*_N(0)$. The comparison with the paper is exact for Figure 3 only. Figure 1 shows the *fraction of wealth* staked under a power utility of the reward; a power utility of the cost with a fixed cap is a different model, and only the shape of the family can be compared.
+
+    For the **exponential utility** there is a closed form to compare with. By Corollary 1 the factor $e^{\gamma y}$ pulls out of the minimum, so the stake depends neither on $y$ nor on the stage, and each game solves $\min_a \tfrac1\gamma\bigl\{p\,e^{-\gamma a} + (1-p)\,e^{\gamma a}\bigr\}$.
+
+    - Risk averse, $\gamma > 0$: the objective is convex in $a$ and
+      $$
+      a^* = \frac{1}{2\gamma} \log\frac{p}{1-p} \quad (p > \tfrac12), \qquad a^* = 0 \quad (p \le \tfrac12),
+      $$
+      cut off at $\bar{a}$. This is the formula of Figure 3 of the paper.
+    - Risk seeking, $\gamma < 0$: the objective is concave in $a$, so the policy is **bang-bang**. The gambler stakes $\bar{a}$ as soon as
+      $$
+      p > \frac{1 - e^{-|\gamma|\bar{a}}}{e^{|\gamma|\bar{a}} - e^{-|\gamma|\bar{a}}} ,
+      $$
+      which is below $\tfrac12$. It has the form of the critical level $p(x, 1, \gamma)$ of Figure 2 with $x = \bar{a}$: there the largest admissible stake is the capital, here it is the cap.
+
+    Stakes live on a lattice of quarter chips. The curves show an *interpolated* stake, the vertex of the parabola through the three lattice values around the best lattice stake; where the stake jumps, extra probabilities are computed so that the jump is drawn as a jump. Policies, maps and laws always use the lattice stake itself.
+    """)
+
+
+@app.function
+def exponential_stake(p, gamma):
+    """Closed-form optimal stake for the exponential utility (cost convention), not rounded."""
+    p = np.asarray(p, dtype=float)
+    if gamma > 0:  # risk averse: the formula of Figure 3, cut off at the cap
+        return np.clip(np.log(p / (1 - p)) / (2 * gamma), 0.0, MAX_STAKE)
+    g = abs(gamma) * MAX_STAKE  # risk seeking: all or nothing
+    critical = (1 - np.exp(-g)) / (np.exp(g) - np.exp(-g)) if g > 0 else 0.5
+    return np.where(p > critical, float(MAX_STAKE), 0.0)
+
+
+@app.function
+def first_stakes(family, gamma, p_grid, N):
+    """Stake of the first game, f*_N(0), in chips, for every success probability of the grid."""
+    stakes = []
+    for p in p_grid:
+        key = (family, float(gamma), float(p), int(N))
+        if key not in FIRST_STAKES:
+            FIRST_STAKES[key] = float(value_iteration(utility(family, gamma)[0], p, N)[2][-1][0])
+        stakes.append(FIRST_STAKES[key])
+    return np.array(stakes)
+
+
+@app.function
+def stake_curve(family, gamma, N, p_grid, max_change=0.5, depth=7):
+    """First-game stake against p, sampled more finely wherever it changes quickly.
+
+    Starting from p_grid, every interval over which the stake changes by more than max_change
+    chips is halved, up to depth times. A jump of a bang-bang policy is thus located to within
+    the grid spacing divided by 2^depth and drawn as a jump, not as a ramp.
+
+    Returns the success probabilities and the stakes.
+    """
+    ps, stakes = np.asarray(p_grid, dtype=float), first_stakes(family, gamma, p_grid, N)
+    for _ in range(depth):
+        steep = np.flatnonzero(np.abs(np.diff(stakes)) > max_change)
+        if len(steep) == 0:
+            break
+        midpoints = (ps[steep] + ps[steep + 1]) / 2
+        ps = np.concatenate([ps, midpoints])
+        stakes = np.concatenate([stakes, first_stakes(family, gamma, midpoints, N)])
+        order = np.argsort(ps)
+        ps, stakes = ps[order], stakes[order]
+    return ps, stakes
+
+
+@app.cell(hide_code=True)
+def _():
+    family_radio = mo.ui.radio(
+        options={"Power": "power", "Exponential": "exponential"},
+        value="Exponential",
+        label="Utility family",
+        inline=True,
+    )
+    horizon_slider = mo.ui.slider(
+        5, 30, step=1, value=20, label="Horizon $N$", show_value=True, debounce=True
+    )
+    p_slider = mo.ui.slider(
+        0.05,
+        0.95,
+        step=0.05,
+        value=0.6,
+        label="Success probability $p$",
+        show_value=True,
+    )
+    return family_radio, horizon_slider, p_slider
+
+
+@app.cell(hide_code=True)
+def _(family_radio):
+    if family_radio.value == "power":
+        gamma_slider = mo.ui.slider(
+            steps=[0.25, 0.5, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50],
+            value=15,
+            label=r"Your $\gamma$",
+            show_value=True,
+        )
+    else:
+        gamma_slider = mo.ui.slider(
+            -0.1, 0.5, step=0.01, value=0.15, label=r"Your $\gamma$", show_value=True
+        )
+    return (gamma_slider,)
+
+
+@app.cell
+def _(family_radio, gamma_slider, horizon_slider, p_slider):
+    N = horizon_slider.value
+    family = family_radio.value
+    gamma = round(gamma_slider.value, 2)
+    p_win = round(p_slider.value, 2)
+    U, U_inv = utility(family, gamma)
+
+    # One curve per gamma, as in the paper: (label, family, gamma, color, dash pattern).
+    # Dashed curves are risk seeking, the black one is risk neutral, solid colors are risk averse.
+    if family == "exponential":
+        curve_specs = [
+            ("γ = -0.05", "exponential", -0.05, TEAL, [7, 4]),
+            ("γ → 0, risk neutral", "exponential", 0.0, INK, [1, 0]),
+            ("γ = 0.05", "exponential", 0.05, SKY, [1, 0]),
+            ("γ = 0.1", "exponential", 0.1, NAVY, [1, 0]),
+            ("γ = 0.3", "exponential", 0.3, ROSE, [1, 0]),
+        ]
+    else:
+        curve_specs = [
+            ("log, risk seeking", "logarithmic", 0.0, TEAL, [7, 4]),
+            ("γ = 1, risk neutral", "power", 1.0, INK, [1, 0]),
+            ("γ = 5", "power", 5.0, SKY, [1, 0]),
+            ("γ = 10", "power", 10.0, NAVY, [1, 0]),
+            ("γ = 30", "power", 30.0, ROSE, [1, 0]),
+        ]
+    # Your own gamma gets a curve of its own, unless it is one of the fixed ones already.
+    if all(gamma != gamma_ for _, _, gamma_, _, _ in curve_specs):
+        _seeking = gamma < (0 if family == "exponential" else 1)  # dashed, like the other risk seekers
+        curve_specs.append((f"your γ = {gamma:g}", family, gamma, GOLD, [7, 4] if _seeking else [1, 0]))
+    return N, U, U_inv, curve_specs, family, gamma, p_win
+
+
+@app.cell
+def _(N, curve_specs):
+    p_grid = np.round(np.arange(0.02, 0.99, 0.02), 2)
+    # One (success probabilities, stakes) pair per curve.
+    stake_curves = [stake_curve(family_, gamma_, N, p_grid) for _, family_, gamma_, _, _ in curve_specs]
+    return (stake_curves,)
+
+
+@app.cell(hide_code=True, expand_output=True)
+def _(
+    N,
+    curve_specs,
+    family,
+    family_radio,
+    gamma,
+    gamma_slider,
+    horizon_slider,
+    stake_curves,
+):
+    _series = [
+        (_name, *stake_curves[_u], _color, _dash)
+        for _u, (_name, _, _, _color, _dash) in enumerate(curve_specs)
+    ]
+    # Closed form as dots, where there is one.
+    _check = np.round(np.arange(0.05, 1.0, 0.05), 2)
+    _markers = None
+    _subtitle = f"{family.capitalize()} utility, N = {N}. Lines: value iteration, interpolated between quarter chips"
+    if family == "exponential" and gamma != 0:
+        _markers = [(_check, exponential_stake(_check, gamma), GOLD)]
+        _subtitle = f"Exponential utility, N = {N}. Lines: value iteration. Dots: closed form for your γ"
+    fig_stake_by_p = family_chart(
+        _series,
+        x_title="success probability p",
+        y_title="optimal stake",
+        title="Optimal first stake against the success probability",
+        subtitle=_subtitle,
+        y_domain=[-0.3, MAX_STAKE + 0.5],
+        x_domain=[0, 1],
+        markers=_markers,
+        legend_columns=4,
+        width=560,
+        height=310,
+    )
+    if family == "exponential":
+        _notes = mo.md(
+            r"""
+            - The risk-neutral gambler plays **all or nothing**: nothing for $p < \tfrac12$, the cap for $p > \tfrac12$. At $p = \tfrac12$ every stake is optimal.
+            - A risk-seeking gambler goes all in on an **unfavorable** game.
+            - Risk-averse gamblers stake a growing amount; the larger $\gamma$, the smaller the stake. These are the curves of Figure 3, cut off at $\bar{a}$.
+            - The curves do not move with the horizon $N$: Corollary 1.
+            """
+        )
+    else:
+        _notes = mo.md(
+            r"""
+            - Risk neutral: **all or nothing**, switching at $p = \tfrac12$.
+            - The larger $\gamma$, the more cautious the first stake. The coefficient $(\gamma - 1)/y$ is divided by a total cost of order $NK$, so it takes $\gamma$ between 5 and 50 to be as cautious as an exponential utility with $\gamma$ between 0.05 and 0.3.
+            - Unlike the exponential case, these curves **move with the horizon** $N$ and, as the next figure shows, with the accumulated cost.
+            - There is no closed form here: the curves exist only through Theorem 1.
+            """
+        )
+    mo.vstack(
+        [
+            mo.hstack([family_radio, gamma_slider, horizon_slider], justify="start", gap=2),
+            mo.hstack([fig_stake_by_p, _notes], widths=[1.7, 1], align="center", gap=2),
+        ],
+        gap=1,
+    )
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ## Appendix: chart helpers
+
+    The cells below only draw. They are collapsed by default and contain no mathematics.
+    """)
+
+
+@app.function(hide_code=True)
+def hover_points(chart, tooltip):
+    """Invisible, generously sized points that give a line chart a hover target."""
+    return chart.mark_point(size=220, opacity=0, clip=True).encode(tooltip=tooltip)
+
+
+@app.function(hide_code=True)
+def game_chart():
+    """The two possible costs of one game for every stake: K - a after a win, K + a after a loss."""
+    outcomes = ["win", "lose", "no stake: win = lose"]
+    records = [{"stake": 0, "cost": FEE, "outcome": outcomes[2], "low": FEE, "high": FEE}] + [
+        {"stake": a, "cost": FEE - sign * a, "outcome": name, "low": FEE - a, "high": FEE + a}
+        for a in range(1, MAX_STAKE + 1)
+        for sign, name in [(1, "win"), (-1, "lose")]
+    ]
+    base = alt.Chart(alt.InlineData(values=records)).encode(
+        x=alt.X("stake:Q", title="stake a", axis=alt.Axis(tickMinStep=1, grid=False)),
+    )
+    spans = base.mark_rule(color=RULE, strokeWidth=3).encode(y="low:Q", y2="high:Q")
+    dots = base.mark_point(filled=True, size=90, opacity=1).encode(
+        y=alt.Y("cost:Q", title="cost of the game", scale=alt.Scale(domain=[0, FEE + MAX_STAKE + 1])),
+        color=alt.Color("outcome:N", scale=alt.Scale(domain=outcomes, range=[TEAL, ROSE, INK])),
+        tooltip=[alt.Tooltip("stake:Q"), alt.Tooltip("outcome:N"), alt.Tooltip("cost:Q")],
+    )
+    return (spans + dots).properties(
+        width=380, height=200, title=alt.Title("Cost of one game", subtitle="A larger stake widens the gamble")
+    )
+
+
+@app.function(hide_code=True)
+def family_chart(
+    series,
+    x_title,
+    y_title,
+    title,
+    subtitle,
+    y_domain,
+    reference=None,
+    x_domain=None,
+    step=False,
+    markers=None,
+    open_markers=False,
+    legend_columns=3,
+    width=390,
+    height=280,
+):
+    """One curve per risk parameter, in the style of the figures of the paper.
+
+    series is a list of (name, x values, y values, color, dash pattern). Curves that coincide
+    everywhere are drawn once, under a joint name, so that no curve hides another one and every
+    curve is drawn at its true position. reference is (value, "x" or "y"): a dotted rule.
+    markers is a list of (x values, y values, color): points from an independent check.
+    """
+    merged = []
+    for name, xs, ys, color, dash in series:
+        xs, ys = np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)
+        for item in merged:
+            same = np.allclose(np.interp(xs, item[1], item[2]), ys, atol=0.03) and np.allclose(
+                np.interp(item[1], xs, ys), item[2], atol=0.03
+            )
+            if same:
+                item[0] += "  &  " + name
+                break
+        else:
+            merged.append([name, xs, ys, color, dash])
+    names = [name for name, _, _, _, _ in merged]
+    records = [
+        {"series": name, "x": float(x), "y": float(y)} for name, xs, ys, _, _ in merged for x, y in zip(xs, ys)
+    ]
+    y_scale = alt.Scale(domain=y_domain, nice=False)
+    base = alt.Chart(alt.InlineData(values=records)).encode(
+        x=alt.X(
+            "x:Q",
+            title=x_title,
+            scale=alt.Scale(domain=x_domain, nice=False) if x_domain else alt.Scale(zero=False, nice=False),
+        ),
+        y=alt.Y("y:Q", title=y_title, scale=y_scale, axis=alt.Axis(tickMinStep=1)),
+        color=alt.Color(
+            "series:N",
+            scale=alt.Scale(domain=names, range=[color for _, _, _, color, _ in merged]),
+            legend=alt.Legend(symbolType="stroke", columns=legend_columns),
+        ),
+        strokeDash=alt.StrokeDash(
+            "series:N", scale=alt.Scale(domain=names, range=[dash for _, _, _, _, dash in merged])
+        ),
+    )
+    layers = []
+    if reference is not None:
+        value, axis = reference
+        mark = alt.Chart(alt.InlineData(values=[{"v": value}])).mark_rule(
+            color=MUTED, strokeWidth=1.4, strokeDash=[2, 3]
+        )
+        if axis == "y":
+            layers.append(mark.encode(y=alt.Y("v:Q", scale=y_scale)))
+        else:
+            layers.append(mark.encode(x=alt.X("v:Q", scale=alt.Scale(zero=False, nice=False))))
+    # Straight segments between the computed points: no interpolation that could invent values.
+    layers.append(base.mark_line(clip=True, interpolate="step-after" if step else "linear"))
+    for xs, ys, color in markers or []:
+        dots = alt.InlineData(values=[{"x": float(x), "y": float(y)} for x, y in zip(xs, ys)])
+        style = (
+            dict(filled=False, size=75, strokeWidth=2, color=color)
+            if open_markers
+            else dict(filled=True, size=70, color=color, stroke="white", strokeWidth=1.2)
+        )
+        layers.append(
+            alt.Chart(dots)
+            .mark_point(opacity=1, clip=True, **style)
+            .encode(
+                x="x:Q",
+                y=alt.Y("y:Q", scale=y_scale),
+                tooltip=[
+                    alt.Tooltip("x:Q", title=x_title, format=".3f"),
+                    alt.Tooltip("y:Q", title="check: " + y_title, format=".3f"),
+                ],
+            )
+        )
+    tips = [
+        alt.Tooltip("series:N", title="utility"),
+        alt.Tooltip("x:Q", title=x_title, format=".3~f"),
+        alt.Tooltip("y:Q", title=y_title, format=".3~f"),
+    ]
+    layers.append(hover_points(base, tips))
+    return alt.layer(*layers).properties(
+        width=width, height=height, title=alt.Title(title, subtitle=subtitle)
+    )
+
+
+if __name__ == "__main__":
+    app.run()
