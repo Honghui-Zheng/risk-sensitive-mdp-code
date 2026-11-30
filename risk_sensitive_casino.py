@@ -99,12 +99,12 @@ def _():
     | Logarithmic | $\log y$ | | | always (the limit $\gamma \to 0$ of the power family) |
     | Exponential | $\tfrac1\gamma e^{\gamma y}$ | $\gamma > 0$ | $\gamma \to 0$ | $\gamma < 0$ |
 
-    One example runs through the whole notebook: a variant of the paper's casino game, changed so that it satisfies the paper's standing assumptions in every section. Each step states the mathematics first and then shows the code that implements it. Values, policies and laws are computed exactly on a lattice of quarter chips, without simulation; stakes drawn as curves are interpolated between lattice points.
+    One example runs through the whole notebook: a variant of the paper's casino game, changed so that it satisfies the paper's standing assumptions in every section. Each step states the mathematics first and then shows the code that implements it. Values, policies and laws are computed exactly on a lattice of quarter chips, without simulation; stakes drawn as curves are interpolated between lattice points, and Section 2.4 is the one approximate computation.
 
     | Part | Result of the paper | Slides |
     |---|---|---|
     | 1. Finite horizon | Theorem 1, Corollary 1, the casino figures | Sections 4 and 5 |
-    | 2. Discounted infinite horizon | Theorems 3 and 5, Corollary 3(c) | Section 6 |
+    | 2. Discounted infinite horizon | Theorems 3, 4 and 5, Corollary 3 | Section 6 |
     | 3. Average cost | Theorems 6 and 7 | Section 7 |
     """)
 
@@ -904,19 +904,20 @@ def _(
     fig_stake_by_level = family_chart(
         [
             ("optimal stake (value iteration)", _k, rules_disc[: len(_k)], NAVY, [1, 0]),
+            ("discounted exposure βᵏ × stake", _k, beta**_k * rules_disc[: len(_k)], TEAL, [7, 4]),
             ("risk-neutral stake", _k, _neutral, INK, [2, 3]),
         ],
         x_title="game k   (discount level z = βᵏ)",
-        y_title="optimal stake",
+        y_title="chips",
         title="Optimal stake along the discount levels",
         subtitle="Circles: the Figure 3 formula with γβᵏ, shown for every third game",
         y_domain=[-0.4, MAX_STAKE + 0.6],
         x_domain=[-0.5, len(_k) - 0.5],
         markers=[(_k[::3], _formula[::3], ROSE)],
         open_markers=True,
-        legend_columns=2,
+        legend_columns=3,
         width=860,
-        height=230,
+        height=250,
     )
     fig_sandwich = sandwich_chart(sandwich, ce_limit, beta)
     _gap = sandwich["upper"] - sandwich["lower"]
@@ -947,7 +948,118 @@ def _():
     **What to look for.**
 
     - **Squeeze.** The picture on the slide is now a computation: $T^n\bar{b}$ decreases, $T^n\underline{b}$ and $T^nU$ increase, and the shaded band between the bounds closes on $V_\infty$. On the log scale the gap is a straight line: it shrinks by a factor $\beta$ per iteration, so a larger $\beta$ slows the squeeze down. The gap is a computable error bound, and it is what proves uniqueness of the fixed point.
-    - **Stake.** On a favorable game the optimal policy is **not stationary**: the nominal stake grows from game to game until it reaches the cap. (With a small $\gamma$ or a large $p$ it is at the cap from the start; on a fair game it is zero throughout.) At level $z = \beta^k$ the remaining cost is scaled by $z$, so the gambler acts with the risk parameter $\gamma\beta^k$, starts out cautious and ends up like the risk-neutral gambler. The rule is stationary only as a function of the extended state, which is what Theorem 3(b) says.
+    - **Stake.** On a favorable game the optimal policy is **not stationary**: the nominal stake grows from game to game until it reaches the cap. (With a small $\gamma$ or a large $p$ it is at the cap from the start; on a fair game it is zero throughout.) At level $z = \beta^k$ the remaining cost is scaled by $z$, so the gambler acts with the risk parameter $\gamma\beta^k$, starts out cautious and ends up like the risk-neutral gambler. The dashed curve is the discounted exposure $\beta^k a^*$: it stays constant while the stake is interior, which is the paper's remark that the Figure 3 stake does not depend on $\beta$, and decays once the cap binds. The rule is stationary only as a function of the extended state, which is what Theorem 3(b) says.
+    - **Policy improvement (Theorem 4).** Howard's algorithm also works on the extended state space, but here it has nothing to do: $(LV_f)(y, z, a) = e^{\gamma y}\,e^{\gamma z K}\bigl(p\,e^{-\gamma z a} + (1-p)\,e^{\gamma z a}\bigr)\,h_f(\beta z)$, and the minimizing stake does not depend on $h_f$. Starting from any stationary rule, one improvement step returns the optimal rule, because independent games and an exponential utility decouple the stages.
+    """)
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ### 2.4 Power utility: the rule depends on both new coordinates
+
+    With the exponential utility the accumulated cost drops out and only the discount level $z$ is left. A power utility keeps both: by Theorem 3 the optimal rule is $f^*(y, z)$, a function of the discounted cost paid so far and of the discount level. This is the one place in the notebook where the full extended state space $\hat{E}$ is needed.
+
+    The discounted cost $y$ does not live on a lattice any more, so this computation is the only **approximate** one in the notebook. It runs the recursion of Theorem 2 backwards from a far horizon,
+
+    $$
+    v_k(y) = \min_{a} \Bigl\{ p\, v_{k+1}\bigl(y + \beta^k (K - a)\bigr) + (1 - p)\, v_{k+1}\bigl(y + \beta^k (K + a)\bigr) \Bigr\},
+    \qquad v_n(y) = \underline{b}(y, \beta^n),
+    $$
+
+    on a grid for $y \in [0, \bar{c}/(1-\beta)]$ with linear interpolation between grid points. Starting from $\underline{b}$ at $n = 120$ instead of at infinity changes the value by at most $\beta^{n}(\bar{c} - \underline{c})/(1-\beta)$ chips, the sandwich bound of Section 2.3.
+    """)
+
+
+@app.function
+def discounted_power_rules(gamma, beta, p, n_games=40, horizon=120, dy=0.1):
+    """Approximate optimal stakes of the discounted problem with power utility.
+
+    Backward induction over the games k = horizon - 1, ..., 0 on a grid for the discounted cost y
+    with step dy, linear interpolation between grid points, started from the lower bound b_low.
+
+    Returns the grid, the stakes rules[k, i] at game k < n_games and cost y[i], and the
+    certainty equivalent at the start.
+    """
+    U, U_inv = utility("power", gamma)
+    y = np.arange(0.0, (FEE + MAX_STAKE) / (1 - beta) + dy, dy)
+    v = U(y + beta**horizon * (FEE - MAX_STAKE) / (1 - beta))  # b_low at z = beta^horizon
+    rules = np.zeros((n_games, len(y)))
+    for k in range(horizon - 1, -1, -1):
+        z = beta**k
+        q = np.stack(
+            [
+                p * np.interp(y + z * (FEE - a), y, v) + (1 - p) * np.interp(y + z * (FEE + a), y, v)
+                for a in STAKES
+            ]
+        )
+        best = q.argmin(axis=0)
+        if k < n_games:
+            rules[k] = STAKES[best]
+        v = q[best, np.arange(len(y))]
+    return y, rules, float(U_inv(v[0]))
+
+
+@app.cell(hide_code=True)
+def _():
+    gamma_power_disc_slider = mo.ui.slider(
+        steps=[2, 5, 10, 15, 20, 30, 50],
+        value=15,
+        label=r"Risk parameter $\gamma$ (power)",
+        show_value=True,
+    )
+    return (gamma_power_disc_slider,)
+
+
+@app.cell
+def _(beta, gamma_power_disc_slider, p_disc):
+    gamma_power_disc = gamma_power_disc_slider.value
+    y_disc, rules_power_disc, ce_power_disc = discounted_power_rules(gamma_power_disc, beta, p_disc)
+    return ce_power_disc, gamma_power_disc, rules_power_disc, y_disc
+
+
+@app.cell(hide_code=True, expand_output=True)
+def _(
+    beta,
+    beta_slider,
+    ce_power_disc,
+    gamma_power_disc,
+    gamma_power_disc_slider,
+    p_disc,
+    p_disc_slider,
+    rules_power_disc,
+    y_disc,
+):
+    fig_power_discounted = level_map(
+        y_disc,
+        rules_power_disc,
+        beta,
+        title=f"Optimal stake f*(y, βᵏ), power utility with γ = {gamma_power_disc:g}",
+        subtitle="Over (game, discounted cost paid so far), on the states that can be reached",
+        width=860,
+        height=300,
+    )
+    mo.vstack(
+        [
+            mo.hstack([gamma_power_disc_slider, beta_slider, p_disc_slider], justify="start", gap=2),
+            mo.md(
+                f"$\\beta = {beta:.2f}$, $p = {p_disc:g}$: the certainty equivalent at the start is "
+                f"about {ce_power_disc:.1f} chips."
+            ),
+            fig_power_discounted,
+        ],
+        gap=1,
+    )
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    **What to look for.**
+
+    - The color changes **along a column and along a row**. Up a column, more has been paid, the coefficient $(\gamma - 1)/y$ is smaller and the stake larger, as in Section 1.4. Along a row, later games are discounted more, the same stake moves the total less, and the gambler stakes more, as in Section 2.3. Neither coordinate can be dropped.
+    - The reachable costs form a cone that levels off at $\bar{c}/(1-\beta)$: the discounted total is bounded, which is what makes the a priori bounds $\underline{b}$ and $\bar{b}$ possible.
+    - On a fair or unfavorable game the map is zero everywhere.
     """)
 
 
@@ -1351,6 +1463,71 @@ def stake_map(policy, title, subtitle, width=380, height=300):
                 alt.Tooltip("game:Q", title="game"),
                 alt.Tooltip("from:Q", title="cost from"),
                 alt.Tooltip("to:Q", title="to"),
+                alt.Tooltip("stake:Q", title="optimal stake"),
+            ],
+        )
+        .properties(width=width, height=height, title=alt.Title(title, subtitle=subtitle))
+    )
+
+
+@app.function(hide_code=True)
+def level_map(y, rules, beta, title, subtitle, width=860, height=300):
+    """Optimal stake over (game k, discounted cost y) for the discounted problem.
+
+    rules[k, i] is the stake at game k and cost y[i]. Only costs that can be reached after k
+    games are drawn; runs of equal stakes in a column are merged into one rectangle.
+    """
+    dy = y[1] - y[0]
+    c_min, c_max = FEE - MAX_STAKE, FEE + MAX_STAKE
+    records = []
+    for k in range(rules.shape[0]):
+        paid = (1 - beta**k) / (1 - beta)  # sum of beta^j over the first k games
+        first, last = int(np.ceil(c_min * paid / dy)), int(np.floor(c_max * paid / dy))
+        rule = rules[k, first : last + 1]
+        cuts = np.flatnonzero(np.diff(rule)) + 1
+        for start, end in zip(np.append(0, cuts), np.append(cuts, len(rule))):
+            records.append(
+                {
+                    "k0": k - 0.5,
+                    "k1": k + 0.5,
+                    "game": k,
+                    "y0": float((first + start - 0.5) * dy),
+                    "y1": float((first + end - 0.5) * dy),
+                    "stake": float(rule[start]),
+                }
+            )
+    return (
+        alt.Chart(alt.InlineData(values=records))
+        .mark_rect()
+        .encode(
+            x=alt.X(
+                "k0:Q",
+                title="game k   (discount level z = βᵏ)",
+                scale=alt.Scale(domain=[-0.5, rules.shape[0] - 0.5], nice=False),
+                axis=alt.Axis(grid=False, tickMinStep=1),
+            ),
+            x2="k1:Q",
+            y=alt.Y(
+                "y0:Q",
+                title="discounted cost paid so far, y",
+                scale=alt.Scale(domain=[0, c_max / (1 - beta)], nice=False),
+            ),
+            y2="y1:Q",
+            color=alt.Color(
+                "stake:Q",
+                scale=alt.Scale(domain=[0, MAX_STAKE], range=["#D3E2F4", ACCENT, NAVY]),
+                legend=alt.Legend(
+                    title="stake",
+                    type="gradient",
+                    orient="right",
+                    gradientLength=height - 40,
+                    values=[0, 5, 10],
+                ),
+            ),
+            tooltip=[
+                alt.Tooltip("game:Q", title="game"),
+                alt.Tooltip("y0:Q", title="cost from", format=".1f"),
+                alt.Tooltip("y1:Q", title="to", format=".1f"),
                 alt.Tooltip("stake:Q", title="optimal stake"),
             ],
         )
