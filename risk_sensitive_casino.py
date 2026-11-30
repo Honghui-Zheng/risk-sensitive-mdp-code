@@ -732,6 +732,224 @@ def _():
 @app.cell(hide_code=True)
 def _():
     mo.md(r"""
+    ## 2. Discounted infinite horizon: the sandwich
+
+    ### 2.1 The operator and its a priori bounds
+
+    With a discount factor $\beta < 1$ the state needs one more component, the current discount level $z = \beta^k$. With $V_\infty(y, z) = \inf_\sigma \mathbb{E}^\sigma[U(z\,C^\infty_\beta + y)]$ the operator of the casino is
+
+    $$
+    (Tv)(y, z) = \min_{a} \Bigl\{ p\, v\bigl(y + z(K - a),\, \beta z\bigr) + (1 - p)\, v\bigl(y + z(K + a),\, \beta z\bigr) \Bigr\} .
+    $$
+
+    $T$ is monotone but not a contraction, so Banach's theorem is not available. Bounded costs give the a priori bounds $\underline{b} \le V_\infty \le \bar{b}$ with
+
+    $$
+    \underline{b}(y, z) = U\Bigl(y + \frac{z\,\underline{c}}{1-\beta}\Bigr),
+    \qquad
+    \bar{b}(y, z) = U\Bigl(y + \frac{z\,\bar{c}}{1-\beta}\Bigr).
+    $$
+
+    This is where the table fee and the cap are needed: without them $\underline{c} > 0$ and $\bar{c} < \infty$ fail.
+    """)
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ### 2.2 Exponential utility: an exact reduction
+
+    The discounted cost $y$ no longer lives on a lattice, so a table over $(y, z)$ would need interpolation. For the exponential utility the $y$-dependence factors out. By Corollary 3(c), $V_\infty(y, z) = e^{\gamma y} h(z)$ with
+
+    $$
+    h(z) = \min_{a}\; e^{\gamma z K} \bigl\{ p\, e^{-\gamma z a} + (1 - p)\, e^{\gamma z a} \bigr\}\, h(\beta z),
+    $$
+
+    and from $z = 1$ only the levels $z = \beta^k$ are ever visited. Evaluating $(T^n b)(0, 1)$ is therefore a backward pass over $k = n-1, \dots, 0$ that starts from $b$ at $z = \beta^n$. The code iterates $W = \gamma h > 0$, so that the certainty equivalent is $\tfrac1\gamma \log W$.
+
+    The minimization is the one of Section 1.3 with $\gamma$ replaced by $\gamma z$. For a risk-averse gambler the optimal stake at level $z = \beta^k$ is therefore
+
+    $$
+    a^*(\beta^k) = \frac{1}{2\gamma\beta^k} \log\frac{p}{1-p}, \quad\text{cut off at } \bar{a}:
+    $$
+
+    the formula of Figure 3 with the **effective risk parameter $\gamma\beta^k$**. The paper remarks that its Figure 3 stake does not depend on $\beta$; there the stake is measured in discounted units. The same is true here of the discounted exposure $\beta^k a^*(\beta^k)$, which is constant until the cap binds, while the nominal stake $a^*$ grows.
+    """)
+
+
+@app.function
+def discounted_exp_backward(gamma, beta, p, n, tail):
+    """Backward pass for the exponential utility (Corollary 3(c)), gamma > 0.
+
+    Works with W(z) = gamma * h(z) > 0 and starts at z = beta^n from the terminal
+    function U(z * tail): tail = 0 gives T^n U, tail = c_low / (1 - beta) gives
+    T^n b_low, and so on.
+
+    Returns the certainty equivalent at z = 1 and the minimizing stakes rules[k] at z = beta^k.
+    """
+    W = np.exp(gamma * beta**n * tail)
+    rules = np.zeros(n)
+    for k in range(n - 1, -1, -1):
+        z = beta**k
+        q = (
+            np.exp(gamma * z * FEE)
+            * (p * np.exp(-gamma * z * STAKES) + (1 - p) * np.exp(gamma * z * STAKES))
+            * W
+        )
+        best = q.argmin()
+        rules[k] = refine_minimizer(q[:, None], np.array([best]))[0]  # for plotting
+        W = q[best]
+    return float(np.log(W) / gamma), rules
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ### 2.3 Theorems 3 and 5: squeezing the fixed point
+
+    **Theorems 3 and 5.** $V_\infty$ is the unique fixed point of $T$ between $\underline{b}$ and $\bar{b}$, and
+
+    $$
+    T^n U \uparrow V_\infty, \qquad T^n \underline{b} \uparrow V_\infty, \qquad T^n \bar{b} \downarrow V_\infty .
+    $$
+
+    A minimizer $f^*$ of $V_\infty$ gives an optimal policy that is **stationary on the extended state space**: stake $f^*(y_k, \beta^k)$ in game $k$.
+
+    The three sequences differ only in the terminal function of the backward pass: tail $\bar{c}/(1-\beta)$ for $\bar{b}$, tail $\underline{c}/(1-\beta)$ for $\underline{b}$, and tail $0$ for $U$. The risk-neutral policy is explicit: stake $\bar{a}$ in every game if $p > \tfrac12$ and nothing otherwise, at an expected discounted cost of $\bigl(K - \bar{a}\,(2p-1)^+\bigr)/(1-\beta)$. To compare like with like, the display below also gives the certainty equivalent of that policy under the chosen utility, $\sum_k \bigl[\beta^k K + \tfrac1\gamma \log\bigl(p\,e^{-\gamma\beta^k\bar{a}} + (1-p)\,e^{\gamma\beta^k\bar{a}}\bigr)\bigr]$.
+    """)
+
+
+@app.cell(hide_code=True)
+def _():
+    beta_slider = mo.ui.slider(
+        0.80, 0.95, step=0.01, value=0.90, label=r"Discount factor $\beta$", show_value=True
+    )
+    gamma_disc_slider = mo.ui.slider(
+        steps=[0.02, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5],
+        value=0.1,
+        label=r"Risk parameter $\gamma$ (exponential)",
+        show_value=True,
+    )
+    p_disc_slider = mo.ui.slider(
+        0.50, 0.95, step=0.05, value=0.6, label="Success probability $p$", show_value=True
+    )
+    return beta_slider, gamma_disc_slider, p_disc_slider
+
+
+@app.cell
+def _(beta_slider, gamma_disc_slider, p_disc_slider):
+    beta = beta_slider.value
+    gamma_disc = gamma_disc_slider.value
+    p_disc = round(p_disc_slider.value, 2)
+    n_sandwich = 60
+
+    tail_low, tail_bar = (FEE - MAX_STAKE) / (1 - beta), (FEE + MAX_STAKE) / (1 - beta)
+    # Certainty equivalents U^{-1}((T^n b)(0, 1)) for the three starting functions.
+    sandwich = {
+        name: np.array(
+            [discounted_exp_backward(gamma_disc, beta, p_disc, n, tail)[0] for n in range(n_sandwich + 1)]
+        )
+        for name, tail in [("upper", tail_bar), ("lower", tail_low), ("utility", 0.0)]
+    }
+    # A long backward pass gives V_infinity and the optimal stake at every level z = beta^k.
+    ce_limit, rules_disc = discounted_exp_backward(gamma_disc, beta, p_disc, 600, tail_low)
+    # The risk-neutral policy: its expected discounted cost, and its certainty equivalent under U.
+    _stake = MAX_STAKE if p_disc > 0.5 else 0.0
+    _z = beta ** np.arange(600)
+    cost_neutral_disc = (FEE - _stake * (2 * p_disc - 1)) / (1 - beta)
+    ce_neutral_disc = float(
+        np.sum(
+            _z * FEE
+            + np.log(p_disc * np.exp(-gamma_disc * _z * _stake) + (1 - p_disc) * np.exp(gamma_disc * _z * _stake))
+            / gamma_disc
+        )
+    )
+    return (
+        beta,
+        ce_limit,
+        ce_neutral_disc,
+        cost_neutral_disc,
+        gamma_disc,
+        n_sandwich,
+        p_disc,
+        rules_disc,
+        sandwich,
+    )
+
+
+@app.cell(hide_code=True, expand_output=True)
+def _(
+    beta,
+    beta_slider,
+    ce_limit,
+    ce_neutral_disc,
+    cost_neutral_disc,
+    gamma_disc,
+    gamma_disc_slider,
+    n_sandwich,
+    p_disc,
+    p_disc_slider,
+    rules_disc,
+    sandwich,
+):
+    _k = np.arange(40)
+    _formula = np.clip(
+        np.log(p_disc / (1 - p_disc)) / (2 * gamma_disc * beta**_k), 0.0, MAX_STAKE
+    )
+    _neutral = np.full(len(_k), float(MAX_STAKE) if p_disc > 0.5 else 0.0)
+    fig_stake_by_level = family_chart(
+        [
+            ("optimal stake (value iteration)", _k, rules_disc[: len(_k)], NAVY, [1, 0]),
+            ("risk-neutral stake", _k, _neutral, INK, [2, 3]),
+        ],
+        x_title="game k   (discount level z = βᵏ)",
+        y_title="optimal stake",
+        title="Optimal stake along the discount levels",
+        subtitle="Circles: the Figure 3 formula with γβᵏ, shown for every third game",
+        y_domain=[-0.4, MAX_STAKE + 0.6],
+        x_domain=[-0.5, len(_k) - 0.5],
+        markers=[(_k[::3], _formula[::3], ROSE)],
+        open_markers=True,
+        legend_columns=2,
+        width=860,
+        height=230,
+    )
+    fig_sandwich = sandwich_chart(sandwich, ce_limit, beta)
+    _gap = sandwich["upper"] - sandwich["lower"]
+    _n_tol = int(np.argmax(_gap < 1e-2)) if (_gap < 1e-2).any() else None
+    _note = (
+        f"The two bounds agree to within $10^{{-2}}$ after $n = {_n_tol}$ iterations."
+        if _n_tol is not None
+        else f"After {n_sandwich} iterations the bounds still differ by {_gap[-1]:.2f}."
+    )
+    mo.vstack(
+        [
+            mo.hstack([beta_slider, gamma_disc_slider, p_disc_slider], justify="start", gap=2),
+            mo.md(
+                f"$\\beta = {beta:.2f}$, $\\gamma = {gamma_disc:g}$, $p = {p_disc:g}$: "
+                f"$J_\\infty = {ce_limit:.2f}$. The risk-neutral policy has certainty equivalent "
+                f"{ce_neutral_disc:.2f} under this utility (its expected cost is {cost_neutral_disc:.2f}). {_note}"
+            ),
+            fig_sandwich,
+            fig_stake_by_level,
+        ],
+        gap=1,
+    )
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    **What to look for.**
+
+    - **Squeeze.** The picture on the slide is now a computation: $T^n\bar{b}$ decreases, $T^n\underline{b}$ and $T^nU$ increase, and the shaded band between the bounds closes on $V_\infty$. On the log scale the gap is a straight line: it shrinks by a factor $\beta$ per iteration, so a larger $\beta$ slows the squeeze down. The gap is a computable error bound, and it is what proves uniqueness of the fixed point.
+    - **Stake.** On a favorable game the optimal policy is **not stationary**: the nominal stake grows from game to game until it reaches the cap. (With a small $\gamma$ or a large $p$ it is at the cap from the start; on a fair game it is zero throughout.) At level $z = \beta^k$ the remaining cost is scaled by $z$, so the gambler acts with the risk parameter $\gamma\beta^k$, starts out cautious and ends up like the risk-neutral gambler. The rule is stationary only as a function of the extended state, which is what Theorem 3(b) says.
+    """)
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
     ## Appendix: chart helpers
 
     The cells below only draw. They are collapsed by default and contain no mathematics.
@@ -1076,6 +1294,89 @@ def distribution_chart(laws, width=880, height=125):
             )
         )
     return alt.vconcat(*rows, spacing=14)
+
+
+@app.function(hide_code=True)
+def sandwich_chart(sandwich, limit, beta, width=400, height=250):
+    """Left: the three value-iteration sequences and the band between the bounds. Right: the gap."""
+    names = ["from the upper bound", "from the lower bound", "from U"]
+    keys = ["upper", "lower", "utility"]
+    n = np.arange(len(sandwich["upper"]))
+    ticks = list(range(0, len(n), 20))
+    y_max = 1.06 * max(float(sandwich["upper"].max()), float(limit))  # every sequence in full
+    y_scale = alt.Scale(domain=[0, y_max], nice=False)
+    wide = alt.InlineData(
+        values=[
+            {"n": int(i), "lower": float(lo), "upper": float(up)}
+            for i, lo, up in zip(n, sandwich["lower"], sandwich["upper"])
+        ]
+    )
+    long = alt.InlineData(
+        values=[
+            {"n": int(i), "series": name, "value": float(v)}
+            for name, key in zip(names, keys)
+            for i, v in zip(n, sandwich[key])
+        ]
+    )
+    band = (
+        alt.Chart(wide)
+        .mark_area(color=ACCENT, opacity=0.22)
+        .encode(x="n:Q", y=alt.Y("lower:Q", scale=y_scale), y2="upper:Q")
+    )
+    lines = alt.Chart(long).encode(
+        x=alt.X("n:Q", title="iterations n", axis=alt.Axis(values=ticks)),
+        y=alt.Y("value:Q", title="certainty equivalent at the start state", scale=y_scale),
+        color=alt.Color(
+            "series:N",
+            scale=alt.Scale(domain=names, range=[ROSE, SKY, TEAL]),
+            legend=alt.Legend(symbolType="stroke"),
+        ),
+    )
+    tips = [
+        alt.Tooltip("series:N", title="sequence"),
+        alt.Tooltip("n:Q", title="n"),
+        alt.Tooltip("value:Q", title="certainty equivalent", format=".3f"),
+    ]
+    fixed = alt.Chart(alt.InlineData(values=[{"v": float(limit), "n": 0, "t": f"fixed point {limit:.2f}"}]))
+    squeeze = (
+        band
+        + lines.mark_line(clip=True)
+        + hover_points(lines, tips)
+        + fixed.mark_rule(color=NAVY, strokeDash=[3, 3], strokeWidth=1.5).encode(y=alt.Y("v:Q", scale=y_scale))
+        + fixed.mark_text(align="left", dx=6, dy=-9, fontSize=13, color=NAVY).encode(
+            x="n:Q", y=alt.Y("v:Q", scale=y_scale), text="t:N"
+        )
+    ).properties(
+        width=width,
+        height=height,
+        title=alt.Title("Value iteration from above and from below", subtitle="The band between the bounds closes"),
+    )
+
+    gap = sandwich["upper"] - sandwich["lower"]
+    gap_data = alt.InlineData(
+        values=[{"n": int(i), "gap": float(g)} for i, g in zip(n, gap) if g > 1e-9]
+    )
+    # Grid lines at powers of ten only.
+    visible = gap[gap > 1e-9]
+    decades = [10.0**e for e in range(int(np.floor(np.log10(visible.min()))), int(np.ceil(np.log10(visible.max()))) + 1)]
+    gap_base = alt.Chart(gap_data).encode(
+        x=alt.X("n:Q", title="iterations n", axis=alt.Axis(values=ticks)),
+        y=alt.Y(
+            "gap:Q",
+            title="upper bound minus lower bound",
+            scale=alt.Scale(type="log", domain=[decades[0], decades[-1]]),
+            axis=alt.Axis(values=decades, format="~g"),
+        ),
+    )
+    gap_chart = (
+        gap_base.mark_line(color=NAVY)
+        + hover_points(gap_base, [alt.Tooltip("n:Q", title="n"), alt.Tooltip("gap:Q", title="gap", format=".2e")])
+    ).properties(
+        width=width - 60,
+        height=height,
+        title=alt.Title("The gap on a log scale", subtitle=f"A factor β = {beta:.2f} per iteration"),
+    )
+    return alt.hconcat(squeeze, gap_chart, spacing=40)
 
 
 if __name__ == "__main__":
